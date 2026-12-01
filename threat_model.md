@@ -92,3 +92,28 @@ default); the stock deduction and the invoice are separate writes, so a failure 
 them leaves deducted stock with a request still open (the approval can be retried and
 does not deduct twice); invoice numbers are checked for uniqueness but two approvals
 at the same instant are not serialized. The invoice is not a ZATCA e-invoice.
+
+### Stock integrity and attachments (review of December 2026)
+Quantity rules are enforced by the server (`stockRuleError`), not only by the screens: an
+issue cannot exceed its approved material request, a receipt cannot be recorded twice,
+no balance can go negative, and work cannot be logged beyond the materials received on
+site. Writes are processed one at a time inside the server process, so two simultaneous
+requests cannot both pass the same check; this holds for a single server process only
+(more than one instance would need a database-level lock). Residual risks: an issue and
+the counter on its request are separate writes (the form now derives "already issued"
+from the issue notes, so a lagging counter cannot be used to over-issue); balances that
+were already negative before these rules stay negative until a stock count corrects
+them; material consumption is an estimate proportional to progress, not a measured
+quantity.
+
+Attachments (`POST /api/files`, `GET /_blob/<id>`): only signed-in users can upload or
+read; uploads are same-origin, capped at 8 MB, and typed by their content (images and
+PDF inline, a short list of office/drawing formats as downloads, everything else
+refused), so an uploaded HTML or SVG file can never run in the application's origin.
+Files are served with `nosniff`, and non-PDF files with a sandboxing content policy.
+Residual risks: any signed-in user who knows a file id can open it (ids are random
+128-bit values and only appear inside records the user is allowed to read, but the file
+itself is not re-checked against the project); files are not scanned for malware;
+there is no per-user upload quota, and files are never deleted, so the database grows
+with use; a stale `_blob` link keeps working after the record that referenced it is
+deleted.
