@@ -428,7 +428,9 @@ async function getVisibleData(user) {
     for (const [id, record] of Object.entries(all[col])) {
       if (col === "projects" && !canSeeProject(record, user, perms, base)) continue;
       const projectIds = recordProjectIds(col, record, all);
-      if (projectIds.some(projectId => !canSeeProject(projectMap[projectId], user, perms, base))) continue;
+      // A stock move belongs to both of its ends: a transfer between two sites is shown to each site's engineer.
+      if (col === "moves" ? (projectIds.length > 0 && !projectIds.some(projectId => canSeeProject(projectMap[projectId], user, perms, base)))
+        : projectIds.some(projectId => !canSeeProject(projectMap[projectId], user, perms, base))) continue;
       if (col === "meta") {
         const filtered = visibleMeta(id, record, perms);
         if (filtered) out.meta[id] = { id, ...filtered };
@@ -747,7 +749,8 @@ function canWriteCollection(col, record, user, perms, base, existing, all) {
     return isLogOnlyChange(existing, record);
   }
   const projectIds = new Set([...recordProjectIds(col, record, all), ...recordProjectIds(col, existing || {}, all)]);
-  if ([...projectIds].some(projectId => !canSeeProject(all.projects?.[projectId], user, perms, base))) return false;
+  const seesProject = projectId => canSeeProject(all.projects?.[projectId], user, perms, base);
+  if (col === "moves" ? (projectIds.size > 0 && ![...projectIds].some(seesProject)) : [...projectIds].some(projectId => !seesProject(projectId))) return false;
   if (col === "clients") return perms.has("clients.manage");
   if (col === "items") return perms.has("items.manage");
   if (col === "suppliers") return perms.has("suppliers.manage");
@@ -786,11 +789,13 @@ function canWriteCollection(col, record, user, perms, base, existing, all) {
     if (record.kind === "sale" || existing?.kind === "sale") return canWriteSaleMove(record, existing, perms, all);
     if (!perms.has("view.stock")) return false;
     if (base === "eng") {
-      if (!["issue", "transfer"].includes(record.kind) || projectIds.size !== 1) return false;
-      const projectId = [...projectIds][0];
-      if (record.to !== `P:${projectId}` || !["MAIN", `P:${projectId}`].includes(record.from)) return false;
-      return Object.values(all.issues || {}).some(issue => issue.project === projectId && issue.status === "sent"
-        && issue.code === record.ref && (issue.lines || []).some(line => line.itemId === record.itemId && Number(line.qty) === Number(record.qty)));
+      // The receiving engineer confirms an issue from the main warehouse or a transfer from another site:
+      // the move must mirror an open issue addressed to a project of theirs, line for line.
+      if (!["issue", "transfer"].includes(record.kind)) return false;
+      return Object.values(all.issues || {}).some(issue => issue.status === "sent" && issue.code === record.ref
+        && seesProject(issue.project) && all.projects?.[issue.project]?.setup?.engineerId === user.id
+        && record.to === `P:${issue.project}` && record.from === (issue.from || "MAIN")
+        && (issue.lines || []).some(line => line.itemId === record.itemId && Number(line.qty) === Number(record.qty)));
     }
     if (record.kind === "return" && base === "store") {
       return Object.values(all.returns || {}).some(ret => ret.project && `P:${ret.project}` === record.from
