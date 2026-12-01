@@ -49,9 +49,8 @@ const seed=JSON.parse(fs.readFileSync(require('path').join(__dirname,'..','seed'
  // 5. store: transfer, no prices
  await as('store','purchasing');check(!(await pg.locator('#content').innerText()).includes('ر.س'),'store purchasing no money');
  await as('store','stock');await pg.click('[data-act="newTransfer"]');await pg.waitForTimeout(150);await pg.screenshot({path:'a7-transfer.png'});
- await pg.locator('#sheet input[data-k^="q."]').first().fill('10');await sheetBtn('إصدار');await err();
- await as('eng1','home');const ci=await pg.locator('[data-act="confirmIssue"]').count();check(ci===1,'eng sees transfer to confirm');
- if(ci){await pg.click('[data-act="confirmIssue"]');await pg.waitForTimeout(300)}
+ check(await pg.locator('#sheet .sh').count()===0&&(await pg.locator('#toast').innerText()).includes('طلب مواد معتمد'),'main-warehouse stock leaves only through an approved material request (no free transfer)');
+ await as('eng1','home');check(await pg.locator('[data-act="confirmIssue"]').count()===0,'no transfer was created for the engineer');
  // 6. supplier payment chain
  await as('finance','finance');await pg.click('[data-act="ftab"][data-k="supp"]');await pg.waitForTimeout(150);
  await pg.click('[data-act="reqSupPay"]');await pg.waitForTimeout(150);await sheetBtn('رفع');await err();

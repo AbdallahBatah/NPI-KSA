@@ -77,7 +77,12 @@ let fails=0,n=0;const ok=(c,m)=>{n++;console.log(c?'PASS':'FAIL',TAG,m);if(!c)fa
  await as('eng2','projects');ok(!(await pg.locator(`[data-r="project-${id}"]`).count()),' 13 second engineer cannot see unassigned project');
  await as('eng2','project-'+id);ok((await pg.locator(".content").innerText()).length<2000&&!(await has('[data-act="logWork"]')),' 13 second engineer blocked by direct link');
  // 14) execution — eng daily + labor + mreq
- await go('eng1',id);await click('[data-act="logWork"]');const qi=pg.locator('#sheet input[data-k^="q."]');ok(await qi.count()>=4,' 14 daily form has BOQ rows '+(await qi.count()));
+ await go('eng1',id);
+ // without materials on site the same entry is refused (review note: work was saved with no stock at the site)
+ await click('[data-act="logWork"]');const qi=pg.locator('#sheet input[data-k^="q."]');await qi.nth(2).fill('300');await btn('حفظ');
+ ok(await sheetOpen()&&(await shErr()).includes('مواد الموقع لا تكفي'),' 14 work refused while the site has no materials');await closeSheet();
+ await require('./support/site-stock').deliverLocal(pg,id);
+ await go('eng1',id);await click('[data-act="logWork"]');ok(await qi.count()>=4,' 14 daily form has BOQ rows '+(await qi.count()));
  await qi.nth(0).fill('100');await qi.nth(2).fill('300');await pg.fill('#sheet [data-k="notes"]','دق 100 بوست وتركيب 300 لوح').catch(()=>{});await btn('حفظ');
  s=await ST();ok(Object.values(s.dlogs).some(d=>d.project===id&&d.kind==='work'),' 14 daily work saved');
  await click('[data-act="logLabor"]');await btn('حفظ');s=await ST();ok(Object.values(s.dlogs).some(d=>d.project===id&&d.kind==='labor'),' 14 labor saved');

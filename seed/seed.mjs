@@ -108,12 +108,13 @@ const OPEN={PNL:1500,STR:2,FND:400,INV630:2,INV75:6,ROOM:4,GND:10,ACC:2,CMB:8,DC
 Object.entries(OPEN).forEach(([k,q])=>put('moves',id('m'),{itemId:I[k],qty:q,from:'SUP',to:'MAIN',kind:'open',ref:'رصيد افتتاحي',cost:items.find(x=>x[0]===k)[4],at:D(-60),demo:true}));
 // transfer main -> site (received)
 const rr=k=>b.res.find(x=>x.itemId===I[k]);
-const mr1=id('mr');const L1=[['PNL',1230],['STR',1],['INV630',1],['GND',6],['CMB',4],['MC4',150],['C6',3000]].map(([k,q])=>({resId:rr(k).id,itemId:I[k],name:rr(k).name,unit:rr(k).unit,qty:q,issued:q,received:q}));
+const mr1=id('mr');// the first delivery covers what the recorded progress needs: work can only be logged up to what the site has received
+const L1=[['PNL',1230],['STR',1],['INV630',1],['GND',6],['CMB',4],['MC4',150],['C6',3000],['C70',300],['ROOM',1],['ACC',1]].map(([k,q])=>({resId:rr(k).id,itemId:I[k],name:rr(k).name,unit:rr(k).unit,qty:q,issued:q,received:q}));
 put('mreqs',mr1,{code:'MR-2026-001',project:PD,lines:L1,note:'المرحلة الأولى',status:'done',by:T.eng,at:D(-34),demo:true});
 put('issues',id('is'),{code:'IS-2026-001',mreq:mr1,project:PD,lines:L1.map(l=>({itemId:l.itemId,resId:l.resId,qty:l.qty})),status:'received',by:T.store,at:D(-33),receivedAt:D(-32),receivedBy:T.eng,demo:true});
 L1.forEach(l=>put('moves',id('m'),{itemId:l.itemId,qty:l.qty,from:'MAIN',to:'P:'+PD,kind:'issue',ref:'IS-2026-001',cost:S.items[l.itemId].cost,at:D(-32),demo:true}));
 // pending material request
-put('mreqs',id('mr'),{code:'MR-2026-002',project:PD,lines:[['C6',2500],['C70',600],['ROOM',2],['ACC',1]].map(([k,q])=>({resId:rr(k).id,itemId:I[k],name:rr(k).name,unit:rr(k).unit,qty:q,issued:0,received:0})),note:'مطلوبة لأعمال الكهرباء',status:'pgm',by:T.eng,at:D(-1),demo:true});
+put('mreqs',id('mr'),{code:'MR-2026-002',project:PD,lines:[['C6',2500],['C70',300],['ROOM',1]].map(([k,q])=>({resId:rr(k).id,itemId:I[k],name:rr(k).name,unit:rr(k).unit,qty:q,issued:0,received:0})),note:'مطلوبة لأعمال الكهرباء',status:'pgm',by:T.eng,at:D(-1),demo:true});
 // daily execution forms
 const B=i=>b.boq[i].id;
 [[-30,[[0,120]],'بدء دق البوستات.'],[-26,[[0,140],[1,300]],''],[-21,[[0,68],[1,420],[2,200]],''],[-15,[[1,320],[2,400],[3,800]],''],[-8,[[1,190],[2,380],[3,1400]],''],[-2,[[2,120],[3,404]],'عائق: تأخر وصول كابلات 70 مللي.']]
