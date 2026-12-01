@@ -171,8 +171,18 @@ async function readRaw(req, max) {
   }
   return Buffer.concat(chunks);
 }
+// At most 60 uploads per user in any 10 minutes (kept in memory; enough to stop a runaway script filling the database).
+const uploadLog = new Map();
+function uploadAllow(userId) {
+  const now = Date.now();
+  const recent = (uploadLog.get(userId) || []).filter(t => now - t < 10 * 60 * 1000);
+  if (recent.length >= 60) { uploadLog.set(userId, recent); return false; }
+  recent.push(now); uploadLog.set(userId, recent);
+  return true;
+}
 async function uploadFile(req, res, user) {
   checkOrigin(req);
+  if (!uploadAllow(user.id)) fail(429, "عدد كبير من الملفات في وقت قصير. حاول بعد بضع دقائق");
   const buf = await readRaw(req, FILE_MAX);
   if (!buf.length) fail(400, "الملف فارغ");
   let name = "file";
@@ -722,7 +732,9 @@ function stockRuleError(col, record, existing, all) {
   if (col === "returns") return returnError(record, existing, all);
   if (col === "dlogs") return workLogError(record, existing, all);
   if (col === "mreqs" && existing) {
-    const over = (record.lines || []).find(l => num(l.issued) > num(l.qty) + EPS);
+    // Only a new over-issue is refused: a request that was already over-issued before these rules can still be received and closed.
+    const before = l => (existing.lines || []).find(x => (l.resId && x.resId === l.resId) || (!l.resId && x.itemId === l.itemId));
+    const over = (record.lines || []).find(l => num(l.issued) > num(l.qty) + EPS && num(l.issued) > num(before(l)?.issued) + EPS);
     if (over) return `الكمية المصروفة تتجاوز المطلوب في طلب المواد: ${over.name || itemLabel(all, over.itemId)}`;
   }
   return null;

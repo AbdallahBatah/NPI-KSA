@@ -114,6 +114,6 @@ Files are served with `nosniff`, and non-PDF files with a sandboxing content pol
 Residual risks: any signed-in user who knows a file id can open it (ids are random
 128-bit values and only appear inside records the user is allowed to read, but the file
 itself is not re-checked against the project); files are not scanned for malware;
-there is no per-user upload quota, and files are never deleted, so the database grows
-with use; a stale `_blob` link keeps working after the record that referenced it is
+uploads are limited to 60 per user per 10 minutes but there is no total storage quota,
+and files are never deleted, so the database grows with use; a stale `_blob` link keeps working after the record that referenced it is
 deleted.
