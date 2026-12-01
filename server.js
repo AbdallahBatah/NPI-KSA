@@ -145,6 +145,73 @@ async function readBody(req, max = 50 * 1024 * 1024) {
     fail(400, "بيانات الطلب غير صالحة");
   }
 }
+// ---- Attachments ----
+// Files are stored in npi_records under the private collection "_file" (base64 inside the JSON document), so no schema
+// change is needed. They are never part of /api/data; a file is fetched by its unguessable id by a signed-in user.
+const FILE_MAX = 8 * 1024 * 1024;
+const FILE_INLINE = { jpg: "image/jpeg", png: "image/png", gif: "image/gif", webp: "image/webp", pdf: "application/pdf" };
+const FILE_DOWNLOAD_EXT = new Set(["doc", "docx", "xls", "xlsx", "ppt", "pptx", "csv", "txt", "dwg", "dxf", "kml", "kmz", "heic", "heif", "zip"]);
+function sniffFile(buf) {
+  if (buf.length > 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return "jpg";
+  if (buf.length > 8 && buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return "png";
+  if (buf.length > 6 && ["GIF87a", "GIF89a"].includes(buf.subarray(0, 6).toString("latin1"))) return "gif";
+  if (buf.length > 12 && buf.subarray(0, 4).toString("latin1") === "RIFF" && buf.subarray(8, 12).toString("latin1") === "WEBP") return "webp";
+  if (buf.length > 5 && buf.subarray(0, 5).toString("latin1") === "%PDF-") return "pdf";
+  return "";
+}
+async function readRaw(req, max) {
+  const declared = Number(req.headers["content-length"] || 0);
+  if (declared > max) fail(413, "حجم الملف أكبر من 8 ميجابايت");
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > max) fail(413, "حجم الملف أكبر من 8 ميجابايت");
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
+}
+async function uploadFile(req, res, user) {
+  checkOrigin(req);
+  const buf = await readRaw(req, FILE_MAX);
+  if (!buf.length) fail(400, "الملف فارغ");
+  let name = "file";
+  try { name = decodeURIComponent(String(req.headers["x-file-name"] || "file")); } catch { name = "file"; }
+  name = name.replace(/[\u0000-\u001f\u007f"\\/<>|:*?]/g, "_").trim().slice(0, 120) || "file";
+  const ext = (name.match(/\.([A-Za-z0-9]{1,5})$/)?.[1] || "").toLowerCase();
+  const kind = sniffFile(buf);
+  let type;
+  if (kind) type = FILE_INLINE[kind];
+  else if (FILE_DOWNLOAD_EXT.has(ext)) type = "application/octet-stream";
+  else { const error = new Error("نوع الملف غير مدعوم. المسموح: الصور و PDF وملفات Word و Excel و PowerPoint و CSV و DWG"); error.status = 415; error.code = "unsupported_type"; throw error; }
+  const id = "f" + crypto.randomBytes(16).toString("hex");
+  const doc = { name, type, size: buf.length, by: user.id, at: new Date().toISOString(), b64: buf.toString("base64") };
+  await pool.query("INSERT INTO npi_records(collection,id,data) VALUES('_file',$1,$2::jsonb)", [id, JSON.stringify(doc)]);
+  return send(res, 200, { id, contentType: type, sizeBytes: buf.length, name, url: `/_blob/${id}` });
+}
+async function serveFile(req, res, url) {
+  const deny = (status, text) => { res.writeHead(status, { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" }); res.end(text); };
+  const id = decodeURIComponent(url.pathname.slice("/_blob/".length));
+  if (!/^f[0-9a-f]{32}$/.test(id)) return deny(404, "Not found");
+  const user = await readUserBySession(req);
+  if (!user || user.must_change) return deny(401, "يلزم تسجيل الدخول لعرض المرفق");
+  const { rows } = await pool.query("SELECT data->>'name' AS name, data->>'type' AS type, data->>'b64' AS b64 FROM npi_records WHERE collection='_file' AND id=$1", [id]);
+  if (!rows[0]) return deny(404, "Not found");
+  const data = Buffer.from(rows[0].b64 || "", "base64");
+  const inline = Object.values(FILE_INLINE).includes(rows[0].type);
+  const asciiName = String(rows[0].name || "file").replace(/[^\x20-\x7e]/g, "_").replace(/["\\]/g, "_");
+  res.writeHead(200, {
+    "Content-Type": inline ? rows[0].type : "application/octet-stream",
+    "Content-Length": data.length,
+    "Content-Disposition": `${inline ? "inline" : "attachment"}; filename="${asciiName}"; filename*=UTF-8''${encodeURIComponent(rows[0].name || "file")}`,
+    "Cache-Control": "private, max-age=86400, immutable",
+    "X-Content-Type-Options": "nosniff",
+    // Browsers' built-in PDF viewers do not render under a sandboxing policy; PDFs rely on the exact type + nosniff.
+    ...(rows[0].type === "application/pdf" ? {} : { "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox" }),
+    "Referrer-Policy": "same-origin",
+  });
+  res.end(req.method === "HEAD" ? undefined : data);
+}
 const cleanId = id => typeof id === "string" && id.length > 0 && id.length <= 160 && !id.includes("/") && !id.includes("\0");
 const usernameOK = u => /^[a-z0-9._-]{3,30}$/.test(String(u || ""));
 function validatePassword(p) {
@@ -351,7 +418,7 @@ function visibleMeta(id, record, perms) {
 }
 async function getVisibleData(user) {
   const { base, perms } = await permissionsFor(user);
-  const { rows } = await pool.query("SELECT collection,id,data FROM npi_records");
+  const { rows } = await pool.query("SELECT collection,id,data FROM npi_records WHERE collection<>'_file'");
   const all = Object.fromEntries(COLLECTIONS.map(c => [c, {}]));
   for (const row of rows) all[row.collection][row.id] = { ...row.data, id: row.id };
   const out = Object.fromEntries(COLLECTIONS.map(c => [c, {}]));
@@ -490,6 +557,181 @@ function isSalePaymentOnly(existing, record) {
   const expected = paid >= Number(existing.total) - 0.01 ? "paid" : "partial";
   return record.status === expected && rest(existing) === rest(record);
 }
+// ---- Stock integrity. Permissions say WHO may write; these rules say whether the quantities still add up.
+// They run inside the write lock, so two requests sent at the same instant (a double click, two tabs) cannot
+// both pass. Each returns an Arabic message for the user, or null when the write is fine.
+const EPS = 1e-6;
+const num = v => Number(v) || 0;
+function locBalance(all, where, itemId, exceptId) {
+  let balance = 0;
+  for (const m of Object.values(all.moves || {})) {
+    if (m.itemId !== itemId || m.id === exceptId) continue;
+    if (m.to === where) balance += num(m.qty);
+    if (m.from === where) balance -= num(m.qty);
+  }
+  return balance;
+}
+function pendingOut(all, where, itemId, exceptIssueId) {
+  let qty = 0;
+  for (const i of Object.values(all.issues || {})) {
+    if (i.status !== "sent" || i.id === exceptIssueId || (i.from || "MAIN") !== where) continue;
+    for (const l of i.lines || []) if (l.itemId === itemId) qty += num(l.qty);
+  }
+  if (where === "MAIN") {
+    for (const s of Object.values(all.sales || {})) {
+      if (s.status !== "fin") continue;
+      for (const l of s.lines || []) if (l.itemId === itemId) qty += num(l.qty) - saleMovedQty(all, s, itemId);
+    }
+  } else {
+    for (const r of Object.values(all.returns || {})) {
+      if (r.status !== "pending" || `P:${r.project}` !== where) continue;
+      for (const l of r.lines || []) if (l.itemId === itemId) qty += num(l.qty);
+    }
+  }
+  return qty;
+}
+const itemLabel = (all, itemId) => all.items?.[itemId]?.name || "الصنف";
+const isStockPlace = v => v === "MAIN" || (typeof v === "string" && v.startsWith("P:"));
+// Materials a project site has used up, derived from executed work: every budget material is consumed in
+// proportion to the progress of the bill-of-quantities lines carrying the same work code.
+function boqGroup(project, code) {
+  return (project?.budget?.boq || []).filter(b => b.code === code);
+}
+function executedQty(all, projectId, boqId, exceptLogId) {
+  let qty = 0;
+  for (const d of Object.values(all.dlogs || {})) {
+    if (d.project !== projectId || d.kind !== "work" || d.id === exceptLogId) continue;
+    for (const e of d.entries || []) if (e.boqId === boqId) qty += num(e.qty);
+  }
+  return qty;
+}
+function materialLines(all, project) {
+  return (project?.budget?.res || []).filter(r => r.cat === "material" && r.itemId && !r.excluded && num(r.qty) > 0)
+    .map(r => ({ ...r, code: all.items?.[r.itemId]?.boqCode || "" })).filter(r => r.code);
+}
+function siteUsed(all, project, itemId, extra, exceptLogId) {
+  let used = 0;
+  for (const r of materialLines(all, project)) {
+    if (r.itemId !== itemId) continue;
+    const group = boqGroup(project, r.code);
+    const total = group.reduce((t, b) => t + num(b.qty), 0);
+    if (!total) continue;
+    const done = group.reduce((t, b) => t + executedQty(all, project.id, b.id, exceptLogId) + num(extra?.[b.id]), 0);
+    used += done / total * num(r.qty);
+  }
+  return used;
+}
+function workLogError(record, existing, all) {
+  if (record.kind !== "work") return null;
+  const project = all.projects?.[record.project];
+  if (!project) return null;
+  const extra = {};
+  for (const e of record.entries || []) {
+    if (num(e.qty) < 0) return "لا تُقبل كميات سالبة في الإنجاز";
+    extra[e.boqId] = (extra[e.boqId] || 0) + num(e.qty);
+  }
+  const before = {};
+  for (const e of existing?.entries || []) before[e.boqId] = (before[e.boqId] || 0) + num(e.qty);
+  const touched = new Set((project.budget?.boq || []).filter(b => num(extra[b.id]) > num(before[b.id]) + EPS).map(b => b.code));
+  if (!touched.size) return null;
+  const short = [];
+  for (const r of materialLines(all, project)) {
+    if (!touched.has(r.code)) continue;
+    const need = siteUsed(all, project, r.itemId, extra, record.id);
+    const have = locBalance(all, `P:${project.id}`, r.itemId);
+    if (need > have + EPS && !short.some(s => s.itemId === r.itemId)) short.push({ itemId: r.itemId, need, have });
+  }
+  if (!short.length) return null;
+  return "مواد الموقع لا تكفي لهذا الإنجاز: " + short.map(s => `${itemLabel(all, s.itemId)} (المستلم بالموقع ${fmtQty(s.have)}، المطلوب ${fmtQty(s.need)})`).join("، ")
+    + ". اطلب المواد وأكّد استلامها أولاً.";
+}
+const fmtQty = v => String(Math.round(num(v) * 100) / 100);
+function issueError(record, existing, all) {
+  if (existing) return null; // confirming receipt only flips the status
+  const lines = record.lines || [];
+  if (!lines.length || lines.some(l => !l.itemId || !(num(l.qty) > 0))) return "إذن الصرف يحتاج صنفاً وكمية صحيحة";
+  const from = record.from || "MAIN";
+  if (record.mreq) {
+    const req = all.mreqs?.[record.mreq];
+    if (!req || !["approved", "partial"].includes(req.status) || req.project !== record.project) return "طلب المواد غير معتمد أو لم يعد مفتوحاً للصرف";
+    if (from !== "MAIN") return "صرف طلب المواد يكون من المستودع الرئيسي";
+    for (const l of lines) {
+      const rl = (req.lines || []).find(x => (l.resId && x.resId === l.resId) || (!l.resId && x.itemId === l.itemId));
+      if (!rl) return `الصنف ${itemLabel(all, l.itemId)} غير موجود في طلب المواد`;
+      let already = 0;
+      for (const i of Object.values(all.issues || {})) {
+        if (i.mreq !== record.mreq || i.id === record.id) continue;
+        for (const x of i.lines || []) if ((l.resId && x.resId === l.resId) || (!l.resId && x.itemId === l.itemId)) already += num(x.qty);
+      }
+      if (already + num(l.qty) > num(rl.qty) + EPS) {
+        return `لا يمكن صرف أكثر من الكمية المطلوبة في طلب المواد: ${itemLabel(all, l.itemId)} (المطلوب ${fmtQty(rl.qty)}، صُرف سابقاً ${fmtQty(already)})`;
+      }
+    }
+  } else if (!from.startsWith("P:") || from === `P:${record.project}`) {
+    return "الصرف من المستودع الرئيسي للموقع يتم عبر طلب مواد معتمد فقط";
+  }
+  for (const l of lines) {
+    const free = locBalance(all, from, l.itemId) - pendingOut(all, from, l.itemId, record.id)
+      - (from.startsWith("P:") ? siteUsed(all, all.projects?.[from.slice(2)], l.itemId) : 0);
+    if (num(l.qty) > free + EPS) return `الرصيد المتاح لا يكفي: ${itemLabel(all, l.itemId)} (المتاح ${fmtQty(Math.max(0, free))})`;
+  }
+  return null;
+}
+function moveError(record, existing, all) {
+  const qty = num(record.qty);
+  if (!(qty > 0)) return "كمية الحركة غير صحيحة";
+  const sameRef = m => m.ref === record.ref && m.itemId === record.itemId && m.kind === record.kind && m.id !== record.id;
+  const moved = Object.values(all.moves || {}).filter(sameRef).reduce((t, m) => t + num(m.qty), 0);
+  if (["issue", "transfer"].includes(record.kind)) {
+    const issue = Object.values(all.issues || {}).find(i => i.code === record.ref);
+    if (!issue || issue.status !== "sent") return "إذن الصرف غير موجود أو سبق تأكيد استلامه";
+    const due = (issue.lines || []).filter(l => l.itemId === record.itemId).reduce((t, l) => t + num(l.qty), 0);
+    if (record.from !== (issue.from || "MAIN") || record.to !== `P:${issue.project}`) return "حركة الصرف لا تطابق إذن الصرف";
+    if (moved + qty > due + EPS) return "سبق تسجيل استلام هذا الإذن؛ لا تُكرر الحركة";
+  }
+  if (record.kind === "return") {
+    const ret = Object.values(all.returns || {}).find(r => r.code === record.ref);
+    if (ret) {
+      const due = (ret.lines || []).filter(l => l.itemId === record.itemId).reduce((t, l) => t + num(l.qty), 0);
+      if (ret.status !== "pending" || moved + qty > due + EPS) return "سبق استلام هذا المرتجع؛ لا تُكرر الحركة";
+    }
+  }
+  if (isStockPlace(record.from) && record.kind !== "sale") {
+    const have = locBalance(all, record.from, record.itemId, record.id);
+    if (qty > have + EPS) {
+      return `الرصيد لا يكفي ولا يُسمح برصيد سالب: ${itemLabel(all, record.itemId)} (الرصيد ${fmtQty(have)}، المطلوب ${fmtQty(qty)})`;
+    }
+  }
+  return null;
+}
+function returnError(record, existing, all) {
+  if (existing) return null;
+  const where = `P:${record.project}`;
+  for (const l of record.lines || []) {
+    if (!(num(l.qty) > 0)) return "كمية المرتجع غير صحيحة";
+    const free = locBalance(all, where, l.itemId) - pendingOut(all, where, l.itemId) - siteUsed(all, all.projects?.[record.project], l.itemId);
+    if (num(l.qty) > free + EPS) return `رصيد الموقع المتاح للإرجاع لا يكفي: ${itemLabel(all, l.itemId)} (المتاح ${fmtQty(Math.max(0, free))})`;
+  }
+  return null;
+}
+function stockRuleError(col, record, existing, all) {
+  if (col === "issues") return issueError(record, existing, all);
+  if (col === "moves") return moveError(record, existing, all);
+  if (col === "returns") return returnError(record, existing, all);
+  if (col === "dlogs") return workLogError(record, existing, all);
+  if (col === "mreqs" && existing) {
+    const over = (record.lines || []).find(l => num(l.issued) > num(l.qty) + EPS);
+    if (over) return `الكمية المصروفة تتجاوز المطلوب في طلب المواد: ${over.name || itemLabel(all, over.itemId)}`;
+  }
+  return null;
+}
+// One write at a time: validation reads the whole data set, so writes must not interleave.
+let writeChain = Promise.resolve();
+function serialized(task) {
+  const run = writeChain.then(task, task);
+  writeChain = run.catch(() => {});
+  return run;
+}
 function canWriteCollection(col, record, user, perms, base, existing, all) {
   if (col === "team") return perms.has("admin.users");
   if (col === "meta") return canWriteMeta(record.id, perms);
@@ -590,7 +832,7 @@ async function appendAudit(user, action, collection, id, record) {
   );
 }
 async function currentRecordMap() {
-  const { rows } = await pool.query("SELECT collection,id,data FROM npi_records");
+  const { rows } = await pool.query("SELECT collection,id,data FROM npi_records WHERE collection<>'_file'");
   const all = Object.fromEntries(COLLECTIONS.map(c => [c, {}]));
   for (const row of rows) all[row.collection][row.id] = { ...row.data, id: row.id };
   return all;
@@ -783,20 +1025,24 @@ async function handleApi(req, res, url) {
     return send(res, 200, { ok: true });
   }
   if (req.method === "POST" && url.pathname === "/api/ai/chat") return aiRelay(req, res, user);
+  if (req.method === "POST" && url.pathname === "/api/files") return uploadFile(req, res, user);
   if (req.method === "GET" && url.pathname === "/api/data") return send(res, 200, await getVisibleData(user));
   if (url.pathname.startsWith("/api/data/")) {
     checkOrigin(req);
     const parts = url.pathname.split("/").slice(3).map(decodeURIComponent);
     const [col, id] = parts;
     if (!COLLECTIONS.includes(col) || !cleanId(id) || parts.length !== 2) fail(404, "المسار غير موجود");
+    const raw = req.method === "PUT" ? await readBody(req) : null;
+    return serialized(async () => {
     const permsInfo = await permissionsFor(user);
     const all = await currentRecordMap();
     if (req.method === "PUT") {
-      const raw = await readBody(req);
       if (!raw || typeof raw !== "object" || Array.isArray(raw)) fail(400, "السجل غير صالح");
       const existing = all[col][id];
       const record = { ...raw, id };
       if (!canWriteCollection(col, record, user, permsInfo.perms, permsInfo.base, existing, all)) fail(403, "لا تملك صلاحية تعديل هذا السجل");
+      const stockProblem = stockRuleError(col, record, existing, all);
+      if (stockProblem) fail(409, stockProblem);
       if (col === "team") {
         if (existing && id === user.id && record.role !== user.role) fail(403, "لا يمكنك تغيير دور حسابك");
         const saved = await persistUserRecord(id, record, user, !existing, req);
@@ -838,6 +1084,8 @@ async function handleApi(req, res, url) {
       await appendAudit(user, "delete", col, id, existing);
       return send(res, 200, { ok: true });
     }
+    fail(404, "المسار غير موجود");
+    });
   }
   fail(404, "المسار غير موجود");
 }
@@ -869,6 +1117,7 @@ const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url, `http://${req.headers.host || "localhost"}`);
     if (url.pathname.startsWith("/api/")) await handleApi(req, res, url);
+    else if ((req.method === "GET" || req.method === "HEAD") && url.pathname.startsWith("/_blob/")) await serveFile(req, res, url);
     else if (req.method === "GET" || req.method === "HEAD") serveStatic(req, res, url);
     else send(res, 405, { error: "الطريقة غير مسموحة" });
   } catch (error) {
