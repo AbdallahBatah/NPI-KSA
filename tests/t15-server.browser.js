@@ -11,6 +11,9 @@ const seed=JSON.parse(fs.readFileSync(require('path').join(__dirname,'..','seed'
 const VW=+(process.argv[2]||1366),VH=+(process.argv[3]||860),TAG=VW<700?'mob':'lap';
 let fails=0,n=0;const ok=(c,m)=>{n++;console.log(c?'PASS':'FAIL',TAG,m);if(!c)fails++};
 const D='pdemo4',Q='pdemo3';const boqD=Object.fromEntries(seed.projects[D].budget.boq.map(b=>[b.code,b.id]));
+// a balance left negative by old data (7 below zero) travels with the first-run import: the server must correct it
+const mainOf=id=>Object.values(seed.moves).reduce((t,m)=>m.itemId!==id?t:t+(m.to==='MAIN'?m.qty:0)-(m.from==='MAIN'?m.qty:0),0);
+seed.moves.legacyneg={id:'legacyneg',itemId:'icmb',qty:mainOf('icmb')+7,from:'MAIN',to:'ADJ',kind:'adj',ref:'حركة قديمة',cost:0,at:new Date().toISOString()};
 const PNG=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==','base64');
 (async()=>{
  const b=await chromium.launch({env:{...process.env,LANG:'C.UTF-8',LC_ALL:'C.UTF-8'}});const ctx=await b.newContext({viewport:{width:VW,height:VH},acceptDownloads:true});const pg=await ctx.newPage();
@@ -47,6 +50,11 @@ const PNG=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42
  const who={};Object.values((await ST()).team).forEach(m=>who[m.username]=m);
  const bal=(s,where,id)=>Math.round(Object.values(s.moves).reduce((t,m)=>m.itemId!==id?t:t+(m.to===where?m.qty:0)-(m.from===where?m.qty:0),0)*100)/100;
  const now=()=>new Date().toISOString();let s,r;
+ // ---- 0. no negative balance survives on the server
+ s=await ST();const healed=Object.values(s.moves).filter(m=>m.auto&&m.itemId==='icmb');
+ ok(bal(s,'MAIN','icmb')===0&&healed.length===1&&healed[0].qty===7&&healed[0].by==='system'&&healed[0].ref==='تصحيح آلي لرصيد سالب','0 a negative balance from old data is corrected to zero by the server ('+bal(s,'MAIN','icmb')+')');
+ ok(JSON.stringify(s.audit||{}).includes('تصحيح آلي لرصيد سالب'),'0 the correction is recorded in the audit trail');
+ ok(Object.values(s.items).every(i=>bal(s,'MAIN',i.id)>=0),'0 every main-warehouse balance is zero or more');
 
  // ---- A. plan before the advance: the GM decides directly
  await as('pgm','project-'+Q);await click('[data-act="acceptQuote"]');await pg.fill('#sheet [data-k="ref"]','خطاب موافقة 91');await btn('ترحيل');

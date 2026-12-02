@@ -102,8 +102,8 @@ requests cannot both pass the same check; this holds for a single server process
 (more than one instance would need a database-level lock). Residual risks: an issue and
 the counter on its request are separate writes (the form now derives "already issued"
 from the issue notes, so a lagging counter cannot be used to over-issue); balances that
-were already negative before these rules stay negative until a stock count corrects
-them; material consumption is an estimate proportional to progress, not a measured
+were already negative before these rules are set to zero automatically at start-up (an
+explicit, audited adjustment; the true quantity still needs a physical count); material consumption is an estimate proportional to progress, not a measured
 quantity.
 
 Attachments (`POST /api/files`, `GET /_blob/<id>`): only signed-in users can upload or

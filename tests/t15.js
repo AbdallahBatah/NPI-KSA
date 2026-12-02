@@ -77,9 +77,13 @@ const boqD=Object.fromEntries(seed.projects[D].budget.boq.map(b=>[b.code,b.id]))
   ok(Object.values(s.items).every(i=>bal(s,'MAIN',i.id)>=0&&bal(s,'P:'+D,i.id)>=0),`${tag} 8 no balance is negative after the whole sequence`);
   // a balance left negative by old data is flagged, and the stock count fixes it
   await patch(s=>{s.moves.old={id:'old',itemId:'ipnl',qty:500,from:'MAIN',to:'ADJ',kind:'adj',ref:'حركة قديمة',cost:0,at:new Date().toISOString()}});
-  await as('store','stock');ok(await pg.locator('[data-negstock]').count()===1&&await pg.locator('td[data-neg]').count()===1,`${tag} 8 an old negative balance is flagged with how to correct it`);await ovf('stock balances');
+  await as('store','stock');await pg.waitForTimeout(1900);s=await ST();const heal=Object.values(s.moves).filter(m=>m.auto&&m.itemId==='ipnl');
+  ok(bal(s,'MAIN','ipnl')===0&&heal.length===1&&heal[0].qty===230&&heal[0].kind==='adj'&&heal[0].to==='MAIN',`${tag} 8 a balance left negative by old data is corrected to zero by an explicit adjustment (−230 → ${bal(s,'MAIN','ipnl')})`);
+  ok(await pg.locator('[data-healed="1"]').count()===1&&(await pg.locator('[data-healed]').innerText()).includes('ألواح')&&!(await pg.evaluate(()=>[...document.querySelectorAll('.content td.n')].some(td=>/^\s*[-−]/.test(td.textContent)))),`${tag} 8 the store keeper is told which item was corrected; no negative figure on the stock page`);await ovf('stock balances');
+  await pg.reload();await pg.waitForTimeout(1900);s=await ST();ok(Object.values(s.moves).filter(m=>m.auto).length===1&&bal(s,'MAIN','ipnl')===0,`${tag} 8 the correction is made once`);
+  await click('[data-act="stab"][data-k="moves"]');ok((await pg.locator('.content').innerText()).includes('تصحيح آلي لرصيد سالب'),`${tag} 8 the correction is visible in the movement log`);await click('[data-act="stab"][data-k="balances"]');
   await click('[data-act="stockAdjust"]');await pg.selectOption('#sheet [data-k="itemId"]','ipnl');await pg.waitForTimeout(150);await pg.fill('#sheet [data-k="count"]','270');await pg.fill('#sheet [data-k="reason"]','تصحيح رصيد سالب');await btn('تسجيل التسوية');
-  s=await ST();ok(bal(s,'MAIN','ipnl')===270&&await pg.locator('[data-negstock]').count()===0,`${tag} 8 a stock count restores the balance and clears the warning`);
+  s=await ST();ok(bal(s,'MAIN','ipnl')===270&&await pg.locator('[data-healed]').count()===0,`${tag} 8 a real stock count sets the true balance and clears the notice`);
   // the main warehouse is no longer a transfer source
   await click('[data-act="newTransfer"]');ok(!(await sheetOpen())&&(await toast()).includes('طلب مواد معتمد'),`${tag} 7 no free transfer out of the main warehouse (one site only)`);
 
