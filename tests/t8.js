@@ -3,9 +3,9 @@ const {chromium,TEST_URL:U}=require('./support/browser');const fs=require('fs');
 const seed=JSON.parse(fs.readFileSync(require('path').join(__dirname,'..','seed','seed.json')));
 const VW=+(process.argv[2]||1366),VH=+(process.argv[3]||860),TAG=VW<700?'mob':'lap';
 const ONLY=process.argv[4];
-const ROUTES=['home','pipeline','clients','projects','stock','purchasing','sales','finance','cycle','settings','admin','profile'];
+const ROUTES=['home','pipeline','clients','projects','stock','purchasing','sales','finance','reports','cycle','settings','admin','profile'];
 {const fx=require('./support/sales-fixture')(seed);seed.sales={...(seed.sales||{}),...fx.sales};seed.moves={...seed.moves,...fx.moves}}
-const SKIP=new Set(['logout','drawer','aiToggle','ptab','ftab','settab','atab','stab','nav','noop','closeSheet','aiMic','lang','theme','dd']);
+const SKIP=new Set(['logout','drawer','aiToggle','ptab','ftab','rtab','settab','atab','stab','nav','noop','closeSheet','aiMic','lang','theme','dd']);
 const issues=[];const note=(k,m)=>{issues.push(`[${TAG}] ${k}: ${m}`)};
 (async()=>{
  const b=await chromium.launch();const ctx=await b.newContext({viewport:{width:VW,height:VH},acceptDownloads:true});const pg=await ctx.newPage();
@@ -27,7 +27,7 @@ const issues=[];const note=(k,m)=>{issues.push(`[${TAG}] ${k}: ${m}`)};
    cur=`${u.username}@${r}`;await as(u,r);
    const denied=await pg.locator('.state h1').count();if(denied){continue}
    // tabs
-   const tabSel='[data-act="ptab"],[data-act="ftab"],[data-act="settab"],[data-act="atab"],[data-act="stab"]';
+   const tabSel='[data-act="ptab"],[data-act="ftab"],[data-act="settab"],[data-act="atab"],[data-act="stab"],[data-act="rtab"]';
    const tabs=await pg.locator(tabSel+':visible').evaluateAll(es=>es.map(e=>[e.dataset.act,e.dataset.k]));
    const states=[[null,null],...tabs];
    for(const [ta,tk] of states){
