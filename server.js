@@ -726,6 +726,30 @@ function returnError(record, existing, all) {
   }
   return null;
 }
+// A stock balance is never negative. Balances that fell below zero before the quantity rules existed are brought
+// back to zero by an explicit adjustment movement (shown in the movement log and the audit trail), once, at start-up
+// and after the first-run import. The rules above make sure no new negative balance can appear afterwards.
+const HEAL_REF = "تصحيح آلي لرصيد سالب";
+async function healNegativeStock() {
+  return serialized(async () => {
+    const all = await currentRecordMap();
+    const totals = new Map();
+    const add = (place, itemId, qty) => { if (isStockPlace(place) && itemId) totals.set(`${place}|${itemId}`, (totals.get(`${place}|${itemId}`) || 0) + qty); };
+    for (const move of Object.values(all.moves || {})) { add(move.to, move.itemId, num(move.qty)); add(move.from, move.itemId, -num(move.qty)); }
+    const negative = [...totals].filter(([, balance]) => balance < -EPS);
+    if (!negative.length) return 0;
+    const at = new Date().toISOString();
+    for (const [key, balance] of negative) {
+      const cut = key.indexOf("|"); const place = key.slice(0, cut); const itemId = key.slice(cut + 1);
+      const id = `heal-${crypto.randomBytes(8).toString("hex")}`;
+      const move = { id, itemId, qty: Math.round(-balance * 100) / 100, from: "ADJ", to: place, kind: "adj", ref: HEAL_REF, auto: true, cost: num(all.items?.[itemId]?.cost), at, by: "system" };
+      await pool.query("INSERT INTO npi_records(collection,id,data) VALUES('moves',$1,$2::jsonb)", [id, JSON.stringify(move)]);
+      await appendAudit({ id: "system", display_name: "النظام" }, "create", "moves", id, { name: `${HEAL_REF}: ${itemLabel(all, itemId)}` });
+    }
+    console.log(`[stock] corrected ${negative.length} negative balance(s) to zero`);
+    return negative.length;
+  });
+}
 function stockRuleError(col, record, existing, all) {
   if (col === "issues") return issueError(record, existing, all);
   if (col === "moves") return moveError(record, existing, all);
@@ -987,6 +1011,7 @@ async function bootstrap(req, res) {
       }
     }
     await client.query("COMMIT");
+    await healNegativeStock().catch(error => console.error("[stock] negative-balance correction failed", error));
     await startSession(req, res, adminId);
   } catch (error) {
     await client.query("ROLLBACK");
@@ -1149,6 +1174,10 @@ const server = http.createServer(async (req, res) => {
     if (!error.status) console.error(error);
   }
 });
-server.listen(PORT, "0.0.0.0", () => console.log(`NPI application listening on 0.0.0.0:${PORT}`));
+server.listen(PORT, "0.0.0.0", () => {
+  console.log(`NPI application listening on 0.0.0.0:${PORT}`);
+  // 42P01 = tables not created yet (first deployment): nothing to correct
+  healNegativeStock().catch(error => { if (error.code !== "42P01") console.error("[stock] negative-balance correction failed", error); });
+});
 process.on("SIGTERM", () => server.close(() => pool.end().finally(() => process.exit(0))));
 process.on("SIGINT", () => server.close(() => pool.end().finally(() => process.exit(0))));

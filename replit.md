@@ -196,6 +196,9 @@ and browser executable assumptions before they can run on Replit.
     issued per line can never exceed the requested quantity; without a request only site-to-site transfers exist;
   - a stock move of kind `issue` / `transfer` must mirror an open (`sent`) issue and cannot be recorded twice;
   - no move may take the main warehouse or a site below zero; returns are limited to what was not consumed;
+  - balances that were already negative (old data) are brought to zero by `healNegativeStock()` at start-up and
+    after the first-run import: one adjustment move per item/place (`kind: adj`, `auto: true`, `by: system`,
+    ref «تصحيح آلي لرصيد سالب») plus an audit entry; it is a no-op once nothing is negative;
   - a work log is refused when the cumulative progress needs more of a material than the site has received
     (consumption = progress of the BOQ lines carrying the item's `boqCode` × the budget quantity).
 - **One write at a time**: data writes run through an in-process queue (`serialized`), because each validation reads
