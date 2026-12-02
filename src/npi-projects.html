@@ -759,7 +759,8 @@ function trigText(m){return m.trigger==='signing'?'تُسلَّم وقت توق�
    falls due. A statement typed by the user is printed as written; a generic label («الدفعة الأولى») gets one composed. */
 const dueText=m=>({signing:'تُدفع عند توقيع العقد',materials:'تُدفع بعد توريد المواد',progress:`تُدفع عند بلوغ نسبة الإنجاز ${fmt(m.at)}%`,handover:'تُدفع بعد تسليم المشروع',retention:'تُحتجز وتُدفع بعد انتهاء فترة الضمان وإغلاق المشروع'})[m.trigger]||'';
 const genericPay=l=>!l||/^(ال)?دفعة(\s+\S+)?$/.test(l);
-function payStatement(m,i){const l=String(m.label||'').trim();if(genericPay(l))return`${l&&l!=='دفعة'?l:'الدفعة '+(ORD[i]||i+1)}: ${fmt(m.pct)}% من قيمة العقد، ${dueText(m)}`;return/[%٪]/.test(l)?l:`${l} — ${fmt(m.pct)}%`}
+function payStatement(m,i){const l=String(m.label||'').trim();if(genericPay(l))return`الدفعة ${ORD[i]||i+1}: ${fmt(m.pct)}% من قيمة العقد، ${dueText(m)}`; // numbered by position, so inserting a payment never leaves two «الثالثة»
+  return/[%٪]/.test(l)?l:`${l} — ${fmt(m.pct)}%`}
 function contractTokens(p){const t=qTotals(p.quote);const c=p.contract||{};const s=p.study||{};const sch=c.schedule||p.quote?.schedule||[];
   return{kw:fmt(s.kw||0,s.kw%1?2:0),panels:fmt(s.panels||0),panelW:fmt(s.panelW||650),purpose:s.purpose||'المنظومة',client:p.client?.name||'',total:fmt(t.total,0),totalWords:riyalWords(t.total),months:fmt(c.durationMonths||CT().durationMonths),count:sch.length,date:dslash(c.date),day:dayAr(c.date),
     payments:sch.map((m,i)=>`- الدفعة ${ORD[i]||i+1}: وهي مكونة من ${fmt(m.pct)}% من تكلفة العمل الكلية والبالغ قيمتها (${fmt(t.total*N(m.pct)/100)} ${tafqit(t.total*N(m.pct)/100)} ريال) ${genericPay(String(m.label||'').trim())?trigText(m):'وبيانها: '+String(m.label).trim()+'.'}`).join('\n')}}
