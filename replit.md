@@ -187,3 +187,26 @@ and browser executable assumptions before they can run on Replit.
   the browser; the server only ever stores the scrypt hash.
 - `node tests/t14-server.browser.js` (with `TEST_DATABASE_URL`) covers it on an empty database.
 
+
+## Review of December 2026 (server rules)
+
+- **Stock integrity** (`stockRuleError` in `server.js`, checked on every `PUT /api/data/...` after the permission
+  check; refusals are HTTP 409 with an Arabic reason):
+  - an issue from the main warehouse must belong to an approved / partially issued material request, and the total
+    issued per line can never exceed the requested quantity; without a request only site-to-site transfers exist;
+  - a stock move of kind `issue` / `transfer` must mirror an open (`sent`) issue and cannot be recorded twice;
+  - no move may take the main warehouse or a site below zero; returns are limited to what was not consumed;
+  - a work log is refused when the cumulative progress needs more of a material than the site has received
+    (consumption = progress of the BOQ lines carrying the item's `boqCode` × the budget quantity).
+- **One write at a time**: data writes run through an in-process queue (`serialized`), because each validation reads
+  the whole data set. This assumes a single server process (the current Replit deployment).
+- **Stock moves and visibility**: a move is readable (and, for the receiving engineer, writable) by whoever can see
+  one of its two ends, so a transfer between two sites works for both engineers.
+- **Attachments**: `POST /api/files` (signed-in, same origin, raw body, `X-File-Name`, 8 MB) stores the file in
+  `npi_records` under the private collection `_file` (base64 in the JSON document; **no schema change**). Type is
+  decided by content: JPEG / PNG / GIF / WebP / PDF are served inline; Office, CSV, DWG and similar by extension as
+  downloads; everything else (HTML, SVG, scripts) is refused. `GET /_blob/<id>` needs a session; ids are random
+  128-bit values. `_file` rows are excluded from `/api/data` and cannot be reached through `/api/data/_file/...`.
+- **Plan before the advance**: `setup.earlyPlan` on the project (`gm` → `approved` / `rejected`); the stage moves to
+  `planning` without the advance only when approved, and to `execution` only after the advance is recorded.
+- No schema change in this release. `node tests/t15-server.browser.js` covers these rules against the real server.
