@@ -755,6 +755,11 @@ function stockRuleError(col, record, existing, all) {
   if (col === "moves") return moveError(record, existing, all);
   if (col === "returns") return returnError(record, existing, all);
   if (col === "dlogs") return workLogError(record, existing, all);
+  if (col === "mreqs" && record.date !== undefined && record.date !== existing?.date) {
+    // the request date is chosen by the user; it may be in the past, never in the future (one day of slack for time zones)
+    const limit = new Date(Date.now() + 24 * 3600 * 1000).toISOString().slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(record.date)) || Number.isNaN(Date.parse(record.date)) || record.date > limit) return "تاريخ طلب المواد غير صحيح";
+  }
   if (col === "mreqs" && existing) {
     // Only a new over-issue is refused: a request that was already over-issued before these rules can still be received and closed.
     const before = l => (existing.lines || []).find(x => (l.resId && x.resId === l.resId) || (!l.resId && x.itemId === l.itemId));
