@@ -70,6 +70,15 @@ const PNG=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42
  r=await put('mreqs','mx1',{code:'MR-X',project:Q,lines:[],status:'pgm',by:who.eng2.id,at:now()});
  await as('finance','project-'+Q);await click('[data-act="finSetup"]');await pg.check('#sheet [data-k="adv"]');await pg.fill('#sheet [data-k="advRef"]','TRF-ADV-91');await btn('حفظ');
  s=await ST();ok(s.projects[Q].stage==='execution'&&s.projects[Q].setup.advanceReceived===true,'A recording the advance starts execution');
+ // ---- A2. the material request carries the date chosen by the user (never a future one)
+ const past=new Date(Date.now()-10*864e5).toISOString().slice(0,10);
+ await as('eng2','project-'+Q);await tab('materials');await click('[data-act="newMreq"]');await pg.fill('#sheet [data-k="date"]',past);await pg.locator('#sheet input[data-k^="q."]').first().fill('5');await btn('إرسال لمدير المشاريع');
+ s=await ST();const dated=Object.values(s.mreqs).find(m=>m.project===Q&&m.date===past);ok(!!dated&&dated.lines.length===1&&dated.at.slice(0,10)!==past,'A2 request saved on the server with the chosen date '+past);
+ const mrq=(id,date)=>({code:'MR-D-'+id,project:Q,date,lines:dated.lines,status:'pgm',by:who.eng2.id,at:now()});
+ r=await put('mreqs','mrd1',mrq('1','2099-01-01'));ok(r[0]===409&&r[1].includes('تاريخ طلب المواد'),'A2 server refuses a future request date: '+r[1]);
+ r=await put('mreqs','mrd2',mrq('2','10/12/2026'));ok(r[0]===409,'A2 server refuses a malformed date ('+r[0]+')');
+ await as('pgm','project-'+Q);await tab('materials');await click(`[data-act="reviewMreq"][data-id="${dated.id}"]`);const past2=new Date(Date.now()-15*864e5).toISOString().slice(0,10);await pg.fill('#sheet [data-k="date"]',past2);await btn('رفض');
+ s=await ST();ok(s.mreqs[dated.id].date===past2&&s.mreqs[dated.id].status==='rejected','A2 the projects manager can correct the date ('+s.mreqs[dated.id].date+')');
 
  // ---- B. issue rules on the server (direct API calls as the store keeper)
  s=await ST();const mr=Object.values(s.mreqs).find(m=>m.code==='MR-2026-002');const L0=mr.lines[0]; // cables 6mm, 2,500 requested
@@ -155,6 +164,8 @@ const PNG=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42
  await as('gm','reports');ok(await pg.locator('#repProjects tbody tr').count()===2,'G projects report on the server lists both running projects');
  {const [d3]=await Promise.all([pg.waitForEvent('download',{timeout:20000}),pg.locator('[data-act="exp"][data-k="repProjects"]').click()]);ok(d3.suggestedFilename().endsWith('.xlsx')&&fs.statSync(await d3.path()).size>1500,'G projects report downloads as Excel: '+d3.suggestedFilename())}
  await click('[data-act="rtab"][data-k="lines"]');await pg.selectOption('#flt-reports-project',D);await pg.waitForTimeout(400);ok(await pg.locator('#repLines tr.grp').count()>=3,'G estimated vs actual per line on the server');
+ await pg.selectOption('#flt-reports-project',Q);await pg.waitForTimeout(400);const actQ=Number((await pg.locator('.kpi .v').nth(1).innerText()).replace(/[^\d]/g,''));
+ ok(actQ>=100*300,'G materials transferred to the second project count in its actual cost ('+actQ+')');await pg.selectOption('#flt-reports-project',D);await pg.waitForTimeout(300);
  {const [d4]=await Promise.all([pg.waitForEvent('download',{timeout:20000}),pg.locator('[data-act="exp"][data-k="repLines"]').click()]);ok(d4.suggestedFilename().endsWith('.xlsx'),'G cost lines download as Excel: '+d4.suggestedFilename())}
  await as('eng1','reports');ok(await pg.locator('.state h1').count()===1,'G reports refused to roles without money access');
 

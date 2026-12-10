@@ -213,3 +213,17 @@ and browser executable assumptions before they can run on Replit.
 - **Plan before the advance**: `setup.earlyPlan` on the project (`gm` → `approved` / `rejected`); the stage moves to
   `planning` without the advance only when approved, and to `execution` only after the advance is recorded.
 - No schema change in this release. `node tests/t15-server.browser.js` covers these rules against the real server.
+
+## Actual cost and request date (10 December 2026)
+
+- **No schema change.** Client-side calculation only, plus one server check.
+- Material value of a project = for each item, what reached the site minus what left it, priced by
+  `movePricer`: the move's own price when it has one, else the weighted average of priced purchase receipts
+  (`buyPrices`), else the item's reference cost, else the project's budget price for that item (report rows
+  carry `bp` and show «بسعر الموازنة»). Outgoing quantities are valued at the site's own average
+  (`siteMaterials`). Moves recorded from now on store `outCost(...)` instead of the item card cost.
+- `resLink(budget, line)` decides which work line a non-material budget line follows: the explicit `boqId`,
+  `"direct"` = none (the user chose «مصروفات مباشرة»), otherwise the single work line whose kind the line's
+  name points to. `actualCost` and `costLines` both use it.
+- Material requests have a `date` (YYYY-MM-DD) chosen by the user; `mrDate(m)` falls back to the entry
+  day for older requests. The server refuses a malformed or future date (`stockRuleError`).
