@@ -65,7 +65,7 @@ const PNG=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42
 
  // ---- A. set-up: addresses live in the user accounts; the key never reaches the browser
  await as('gm','admin');s=await ST();
- ok(await pg.locator('#mailCard').count()===1&&(await pg.locator('#mailCard').innerText()).includes('مفعّلة')&&await pg.locator('#mailNo').count()===1,'A the administrator sees that e-mail is on and who has no address yet');
+ ok(await pg.locator('#mailCard').count()===1&&(await pg.locator('#mailCard').innerText()).includes('مفعّل')&&await pg.locator('#mailNo').count()===1,'A the administrator sees that e-mail is on and who has no address yet');
  let stt=[];for(const [u,e] of Object.entries(MAILS)){const m=who[u];stt.push((await put('team',m.id,{...s.team[m.id],email:e}))[0])}ok(stt.every(x=>x===200),'A addresses are saved on the user accounts ('+stt.join(',')+')');
  r=await getJ('/api/mail/status');ok(r[0]===200&&r[1].enabled===true&&r[1].from.includes('onboarding@resend.dev')&&r[1].trial===true&&!JSON.stringify(r[1]).includes(KEY),'A status for the administrator: on, sender shown, trial sender flagged, no key');
  const page=await pg.content();ok(!page.includes(KEY),'A the key is not in the page');
@@ -74,7 +74,7 @@ const PNG=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42
 
  // ---- B. an action that creates a task for someone else e-mails that person
  let n0=inbox().length;
- await as('finance','purchasing');r=await getJ('/api/mail/status');ok(r[1].enabled===true&&r[1].from===undefined,'B other users only learn that e-mail is on');
+ await as('finance','purchasing');r=await getJ('/api/mail/status');ok(r[1].enabled===true&&r[1].testTo===undefined&&r[1].lastError===undefined&&r[1].sent===undefined&&!JSON.stringify(r[1]).includes(KEY),'B other users learn that e-mail is on and the sender, not the service details');
  await click('[data-act="reviewPR"][data-id="pr004t"]');await pg.fill('#sheet [data-k="terms.adv"]','0');await btn('موافقة وتحويل');
  ok(await waitMail(n0+1),'B finance passes a purchase request on: a message is sent');m=inbox().slice(n0).find(x=>x.body.to[0]===MAILS.admin);
  ok(m&&m.body.subject.includes('اعتماد نهائي لطلب شراء')&&m.body.html.includes('فتح في النظام')&&m.body.html.includes(`http://127.0.0.1:${PORT}/#home`)&&m.body.html.includes('الإجراء من:')&&m.body.text.includes('اعتماد نهائي'),'B the general manager is told which request waits for him, with a link ('+(m&&m.body.subject)+')');

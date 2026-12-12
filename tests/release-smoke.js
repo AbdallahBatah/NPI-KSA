@@ -323,6 +323,117 @@ async function main() {
     },
   });
 
+  // Verify Resend sending, receiving webhook signature verification, and inbox/sent endpoints
+  {
+    const http = require("node:http");
+    const mockSent = [];
+    const mockResend = http.createServer((req, res) => {
+      const chunks = [];
+      req.on("data", c => chunks.push(c));
+      req.on("end", () => {
+        if (req.method === "POST" && req.url === "/emails") {
+          mockSent.push({ auth: req.headers.authorization, body: JSON.parse(Buffer.concat(chunks).toString("utf8")) });
+          res.writeHead(200, { "Content-Type": "application/json" });
+          return res.end(JSON.stringify({ id: "re_sent_123" }));
+        }
+        if (req.method === "GET" && req.url === "/emails/receiving/re_in_456") {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          return res.end(JSON.stringify({ id: "re_in_456", text: "مرحباً من العميل بخصوص المشروع", html: "<p>مرحباً من العميل</p>" }));
+        }
+        res.writeHead(404); res.end();
+      });
+    });
+    await new Promise(resolve => mockResend.listen(0, "127.0.0.1", resolve));
+    const mockPort = mockResend.address().port;
+    const whSecretRaw = crypto.randomBytes(24);
+    const whSecret = "whsec_" + whSecretRaw.toString("base64");
+    const mailPort = await unusedPort();
+    const mailProc = launch("npm", ["start"], release, {
+      NODE_ENV: "production", PORT: String(mailPort), DATABASE_URL: databaseUrl,
+      RESEND_API_KEY: "re_test_key_123",
+      RESEND_API_URL: `http://127.0.0.1:${mockPort}/emails`,
+      RESEND_RECEIVING_URL: `http://127.0.0.1:${mockPort}/emails/receiving`,
+      RESEND_WEBHOOK_SECRET: whSecret,
+      MAIL_FROM: "NPI <noreply@npi.example.com>",
+    });
+    const mailBase = `http://127.0.0.1:${mailPort}`;
+    try {
+      for (let i = 0; i < 100; i++) {
+        assert.equal(mailProc.exitCode, null, mailProc.output);
+        try { if ((await request(mailBase, "/")).status === 200) break; } catch {}
+        await sleep(100);
+      }
+      const mailTok = "mail-smoke-token";
+      const mailTokHash = crypto.createHash("sha256").update(mailTok).digest("hex");
+      await sql(`INSERT INTO npi_users(id,username,display_name,role,pw_algo,pw_salt,pw_hash)
+        VALUES('mailu','mailu','Mail Admin','gm','scrypt','','');
+        INSERT INTO npi_records(collection,id,data) VALUES('team','mailu','{"id":"mailu","name":"Mail Admin","email":"admin@npi.example.com","role":"gm","active":true}'::jsonb);
+        INSERT INTO npi_sessions(token_hash,user_id,expires_at) VALUES('${mailTokHash}','mailu',now()+interval '1 hour')`);
+      const authH = { Cookie: `npi_session=${mailTok}`, "Content-Type": "application/json" };
+      const st = await fetch(mailBase + "/api/mail/status", { headers: authH }).then(r => r.json());
+      assert.equal(st.enabled, true);
+      assert.equal(st.webhookConfigured, true);
+
+      // Update sender/replyTo config
+      const cfgRes = await fetch(mailBase + "/api/mail/config", {
+        method: "POST", headers: authH,
+        body: JSON.stringify({ from: "NPI Team <team@npi.example.com>", replyTo: "inbox@npi.example.com" }),
+      });
+      assert.equal(cfgRes.status, 200);
+
+      // Manual send
+      const sendRes = await fetch(mailBase + "/api/mail/send", {
+        method: "POST", headers: authH,
+        body: JSON.stringify({ to: "client@example.com", subject: "عرض السعر", text: "مرفق تفاصيل العرض" }),
+      }).then(r => r.json());
+      assert.equal(sendRes.ok, true);
+      assert.equal(mockSent.length, 1);
+      assert.equal(mockSent[0].auth, "Bearer re_test_key_123");
+      assert.equal(mockSent[0].body.from, "NPI Team <team@npi.example.com>");
+      assert.equal(mockSent[0].body.reply_to, "inbox@npi.example.com");
+
+      // Invalid webhook signature rejected
+      const badWh = await fetch(mailBase + "/api/webhooks/resend", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "svix-id": "msg_1", "svix-timestamp": String(Math.floor(Date.now() / 1000)), "svix-signature": "v1,invalid" },
+        body: JSON.stringify({ type: "email.received", data: { email_id: "re_in_456" } }),
+      });
+      assert.equal(badWh.status, 401);
+
+      // Valid Svix-signed inbound webhook accepted & body fetched
+      const whBody = JSON.stringify({
+        type: "email.received",
+        data: { email_id: "re_in_456", from: "Client <client@example.com>", to: ["inbox@npi.example.com"], subject: "رد على عرض السعر", created_at: new Date().toISOString() },
+      });
+      const svixId = "msg_valid_1";
+      const svixTs = String(Math.floor(Date.now() / 1000));
+      const svixSig = crypto.createHmac("sha256", whSecretRaw).update(`${svixId}.${svixTs}.${whBody}`).digest("base64");
+      const okWh = await fetch(mailBase + "/api/webhooks/resend", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "svix-id": svixId, "svix-timestamp": svixTs, "svix-signature": `v1,${svixSig}` },
+        body: whBody,
+      });
+      assert.equal(okWh.status, 200);
+
+      // Verify messages list & mark read
+      const msgs = await fetch(mailBase + "/api/mail/messages", { headers: authH }).then(r => r.json());
+      assert.equal(msgs.inbound.length, 1);
+      assert.equal(msgs.inbound[0].text, "مرحباً من العميل بخصوص المشروع");
+      assert.equal(msgs.unread, 1);
+      assert.equal(msgs.outbound.length, 1);
+      const rd = await fetch(mailBase + "/api/mail/read", { method: "POST", headers: authH, body: JSON.stringify({ id: msgs.inbound[0].id }) });
+      assert.equal(rd.status, 200);
+      const msgs2 = await fetch(mailBase + "/api/mail/messages", { headers: authH }).then(r => r.json());
+      assert.equal(msgs2.unread, 0);
+      console.log("PASS Resend sending, Svix-verified receiving webhook, and inbox/sent endpoints work");
+    } finally {
+      kill(mailProc);
+      await mailProc.finished;
+      await new Promise(resolve => mockResend.close(resolve));
+      await sql("TRUNCATE npi_sessions, npi_users, npi_records CASCADE");
+    }
+  }
+
   await sql("ALTER TABLE npi_sessions RENAME TO hidden_sessions");
   await missingSchema("/api/session", headers);
   await sql("ALTER TABLE hidden_sessions RENAME TO npi_sessions");
