@@ -807,6 +807,11 @@ function canWriteCollection(col, record, user, perms, base, existing, all) {
   if (col === "projects") {
     // A new project does not exist yet, so it cannot be "visible"; creation is its own permission and
     // may only start the cycle (lead or opportunity), never jump to a later stage.
+    // Archived projects (finished projects of earlier years, loaded from the company's sheets) are the one exception:
+    // they are created closed, by whoever may import data and see all projects and their money, and stay closed.
+    const importer = perms.has("data.import") && perms.has("projects.all") && perms.has("projects.create") && perms.has("see.money");
+    const archOK = r => !!r.arch && typeof r.arch === "object" && !Array.isArray(r.arch) && r.stage === "closed" && Array.isArray(r.arch.lines) && r.arch.lines.length <= 200 && !r.contract && !r.setup && !r.plan;
+    if (record.arch || existing?.arch) return importer && archOK(record) && (!existing || !!existing.arch);
     if (!existing) return perms.has("projects.create") && ["lead", "study"].includes(record.stage);
     if (!canSeeProject(existing, user, perms, base)) return false;
     if (perms.has("projects.all")) return true;
@@ -893,6 +898,7 @@ function canDeleteCollection(col, record, user, perms, base) {
   }
   if (col === "ftasks") return perms.has("tasks.assign") || record.by === user.id || record.assignee === user.id;
   if (["items", "templates", "suppliers", "meta", "audit"].includes(col)) return false;
+  if (col === "projects" && record.arch) return perms.has("admin.org") && perms.has("projects.all"); // an archived project can be removed and imported again
   return !!record.demo && perms.has("admin.demo");
 }
 async function appendAudit(user, action, collection, id, record) {

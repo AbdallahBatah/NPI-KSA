@@ -328,3 +328,26 @@ and browser executable assumptions before they can run on Replit.
 - **Administration → Users** shows whether e-mail is on, the sender, users without an address, the last
   error returned by Resend, and a «رسالة تجريبية إلى بريدي» button (`POST /api/mail/test`, admin only).
 - `GET /api/mail/status` returns `{enabled}` to everyone signed in and the details to administrators.
+
+## Archived projects (12 December 2026)
+
+- **What it is.** A finished project of an earlier year, loaded from the company's yearly sheets. The record is
+  a `projects` document with `stage:"closed"` and `arch` = `{key: "<year>|<name>", year, state, note, contract
+  (before VAT), est, act, start, end, src, lines:[{name, unit, qty, cost, est, act, cat}], at, by}`. It also
+  carries a one-line `quote` (contract value) and `budget.res` (the estimate lines), so contract value and
+  estimated cost flow through the usual functions; `costLines`, `actualCost`, `progress` read `arch` directly.
+  It has no contract, setup, plan, requests or claims and creates no tasks. Its page is the archive sheet.
+- **Import.** Settings → البيانات → «أرشيف المشاريع المنتهية» loads a JSON file (`format: "npi-archive-1"`)
+  written by `tools/archive-from-xlsx.py` from the yearly workbooks. Only finished projects are accepted
+  (`state` = `delivered` or `finished`); projects under way are refused. The preview shows what is new, what
+  will be updated (same year + name) and what carries the name of a running project (left out unless ticked).
+  Codes are `ARC-<year>-<nnn>`. Clients are matched by name or created.
+  **Data files are never committed**: the repository is public.
+- **Who.** Create / update: `data.import` + `projects.all` + `projects.create` + `see.money` (general manager,
+  administrator, projects manager, finance). Delete: `admin.org` + `projects.all`. The server refuses an archive
+  record that is not closed, that carries a contract, setup or plan, and refuses turning a running project into
+  an archive record or reopening an archived one.
+- **Reports.** The projects report and the statistics dashboard cover the running projects by default; the
+  select «المشاريع الحالية / الأرشيف / الحالية والأرشيف» (`reports.sc`) changes the scope. The projects list has
+  an «الأرشيف» chip; archive contract values are shown before VAT. The home page and finance tabs leave the
+  archive out.
