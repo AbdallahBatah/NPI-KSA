@@ -1274,20 +1274,79 @@ ${dec ? `<h2>الرد المسجل</h2><dl><dt>القرار</dt><dd>${h(dec[1])}
     : `<form method="post" action="/c/${h(id)}"><label for="n">الاسم الكامل لصاحب الرد</label><input id="n" type="text" name="name" maxlength="120" required><label for="t">ملاحظات (مطلوبة عند عدم القبول أو طلب المراجعة)</label><textarea id="t" name="note" maxlength="1000"></textarea><div class="btns"><button class="ok" name="decision" value="accept">قبول</button><button class="rev" name="decision" value="review">طلب مراجعة</button><button class="no" name="decision" value="reject">عدم قبول</button></div></form>`}</div>
 <p class="muted">هذا الرابط خاص بكم؛ من يملكه يستطيع تسجيل الرد باسمكم، فلا تشاركوه مع غير المعنيين.</p>`);
 }
-/* ---- e-mail notifications through Resend (https://resend.com). Off until RESEND_API_KEY is set as a secret.
-   MAIL_FROM     sender, e.g. "NPI <notifications@your-verified-domain>" (default: Resend's test sender, which only
-                 delivers to the address of the Resend account itself)
-   MAIL_TEST_TO  optional: every message is delivered to this address instead of the real recipient, who is named
-                 in the subject (for trials before the sending domain is verified)
-   APP_URL       optional: address used in the links of the messages (default: the address the request came through) */
+/* ---- e-mail sending, receiving & notifications through Resend (https://resend.com).
+   Off until RESEND_API_KEY is set as a secret.
+   RESEND_WEBHOOK_SECRET  signing secret (whsec_...) from Resend Webhooks to verify inbound email.received events
+   MAIL_FROM              sender, e.g. "NPI <notifications@your-verified-domain>" (default: Resend's test sender)
+   MAIL_REPLY_TO          optional default Reply-To address (e.g. your Resend receiving address)
+   MAIL_TEST_TO           optional: every message is delivered to this address instead of the real recipient
+   APP_URL                optional: address used in the links of the messages */
 const MAIL_KEY = process.env.RESEND_API_KEY || "";
+const MAIL_WEBHOOK_SECRET = (process.env.RESEND_WEBHOOK_SECRET || "").trim();
 const MAIL_URL = process.env.RESEND_API_URL || "https://api.resend.com/emails";
+const MAIL_RECEIVING_URL = (process.env.RESEND_RECEIVING_URL || "https://api.resend.com/emails/receiving").replace(/\/+$/, "");
 const MAIL_FROM = (process.env.MAIL_FROM || "NPI <onboarding@resend.dev>").trim();
+const MAIL_REPLY_TO = (process.env.MAIL_REPLY_TO || "").trim();
 const MAIL_TEST_TO = (process.env.MAIL_TEST_TO || "").trim();
 const MAIL_APP_URL = (process.env.APP_URL || "").trim().replace(/\/+$/, "");
 const MAIL_DEDUPE_MS = 10 * 60 * 1000; // two browsers reporting the same new task send one message
-const mailState = { sent: 0, failed: 0, lastError: "", lastErrorAt: "", lastOkAt: "" };
+const mailState = { sent: 0, failed: 0, received: 0, lastError: "", lastErrorAt: "", lastOkAt: "" };
 const emailOK = v => typeof v === "string" && v.length <= 200 && /^[^\s@<>"',;:\\]+@[^\s@<>"',;:\\]+\.[a-z]{2,}$/i.test(v);
+function extractEmail(v) {
+  const s = String(v || "").trim();
+  const m = s.match(/<([^<>]+)>/);
+  const addr = (m ? m[1] : s).trim().toLowerCase();
+  return emailOK(addr) ? addr : "";
+}
+function fromHeaderOK(v) {
+  const s = String(v || "").trim();
+  if (!s || s.length > 240 || /[\r\n]/.test(s)) return false;
+  if (emailOK(s)) return true;
+  const m = s.match(/^([^<>"]{1,120})<([^<>]+)>$/);
+  return !!(m && m[1].trim() && emailOK(m[2].trim()));
+}
+function stripHtmlText(html) {
+  return String(html || "")
+    .replace(/<style[\s\S]*?<\/style>/gi, " ")
+    .replace(/<script[\s\S]*?<\/script>/gi, " ")
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<\/(p|div|li|tr|h[1-6])>/gi, "\n")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+async function mailSettings() {
+  try {
+    const { rows } = await pool.query("SELECT data FROM npi_records WHERE collection='meta' AND id='mail'");
+    const d = rows[0]?.data || {};
+    const from = fromHeaderOK(d.from) ? String(d.from).trim() : MAIL_FROM;
+    const replyTo = emailOK(String(d.replyTo || "").trim()) ? String(d.replyTo).trim() : (emailOK(MAIL_REPLY_TO) ? MAIL_REPLY_TO : "");
+    return { from, replyTo };
+  } catch {
+    return { from: MAIL_FROM, replyTo: emailOK(MAIL_REPLY_TO) ? MAIL_REPLY_TO : "" };
+  }
+}
+async function recordMailMsg(id, doc) {
+  try {
+    await pool.query(
+      "INSERT INTO npi_records(collection,id,data) VALUES('_mailmsg',$1,$2::jsonb) ON CONFLICT (collection,id) DO UPDATE SET data=EXCLUDED.data,updated_at=now()",
+      [id, JSON.stringify(doc)],
+    );
+    if (Math.random() < 0.05) {
+      await pool.query(`DELETE FROM npi_records WHERE collection='_mailmsg' AND id NOT IN (
+        SELECT id FROM npi_records WHERE collection='_mailmsg' ORDER BY updated_at DESC LIMIT 500
+      )`);
+    }
+  } catch (error) {
+    console.error("[mail] failed to store message:", error.message);
+  }
+}
 const mailHits = new Map();
 function mailAllow(key, max, windowMs) {
   const now = Date.now();
@@ -1297,35 +1356,170 @@ function mailAllow(key, max, windowMs) {
   if (mailHits.size > 5000) for (const [k, v] of mailHits) if (!v.some(t => now - t < 24 * 3600 * 1000)) mailHits.delete(k);
   return true;
 }
-async function sendMail({ to, subject, html, text, idem }) {
+async function sendMail({ to, cc, subject, html, text, idem, replyTo, meta }) {
   if (!MAIL_KEY) return { ok: false, error: "البريد غير مفعّل على الخادم" };
-  if (!emailOK(to)) return { ok: false, error: "عنوان البريد غير صالح" };
-  const real = to;
-  if (MAIL_TEST_TO && emailOK(MAIL_TEST_TO)) { to = MAIL_TEST_TO; subject = `[إلى: ${real}] ${subject}`; }
-  // at most 40 messages an hour to one mailbox: a fault in a browser must not flood anyone
-  if (!mailAllow("to:" + to.toLowerCase(), 40, 3600 * 1000)) return { ok: false, error: "تجاوز حد الرسائل لهذا البريد مؤقتاً" };
+  const toList = (Array.isArray(to) ? to : [to]).map(x => String(x || "").trim()).filter(Boolean);
+  if (!toList.length || !toList.every(emailOK)) return { ok: false, error: "عنوان البريد غير صالح" };
+  const ccList = (Array.isArray(cc) ? cc : (cc ? [cc] : [])).map(x => String(x || "").trim()).filter(Boolean);
+  if (ccList.length && !ccList.every(emailOK)) return { ok: false, error: "عنوان النسخة (CC) غير صالح" };
+  const cfg = await mailSettings();
+  const actualFrom = cfg.from;
+  const actualReplyTo = emailOK(String(replyTo || "").trim()) ? String(replyTo).trim() : cfg.replyTo;
+  const origTo = [...toList];
+  let sendTo = [...toList];
+  let sendCc = [...ccList];
+  let cleanSubject = cut(subject, 200).replace(/\s+/g, " ").trim();
+  if (MAIL_TEST_TO && emailOK(MAIL_TEST_TO)) {
+    sendTo = [MAIL_TEST_TO];
+    sendCc = [];
+    cleanSubject = cut(`[إلى: ${origTo.join(", ")}] ${cleanSubject}`, 200);
+  }
+  for (const addr of sendTo) {
+    // at most 40 messages an hour to one mailbox: a fault in a browser must not flood anyone
+    if (!mailAllow("to:" + addr.toLowerCase(), 40, 3600 * 1000)) return { ok: false, error: "تجاوز حد الرسائل لهذا البريد مؤقتاً" };
+  }
+  const msgId = `out_${Date.now().toString(36)}_${crypto.randomBytes(6).toString("hex")}`;
+  const nowIso = new Date().toISOString();
+  const payload = {
+    from: actualFrom,
+    to: sendTo,
+    ...(sendCc.length ? { cc: sendCc } : {}),
+    ...(actualReplyTo ? { reply_to: actualReplyTo } : {}),
+    subject: cleanSubject,
+    html,
+    text,
+  };
   try {
     const r = await fetch(MAIL_URL, {
       method: "POST",
       headers: { "content-type": "application/json", authorization: `Bearer ${MAIL_KEY}`, ...(idem ? { "idempotency-key": idem } : {}) },
-      body: JSON.stringify({ from: MAIL_FROM, to: [to], subject: cut(subject, 200).replace(/\s+/g, " ").trim(), html, text }),
+      body: JSON.stringify(payload),
       signal: AbortSignal.timeout(15000),
     });
     let data = {};
     try { data = await r.json(); } catch { data = {}; }
     if (!r.ok) {
       const msg = cut(data?.message || data?.error?.message || data?.name || `HTTP ${r.status}`, 300);
-      Object.assign(mailState, { failed: mailState.failed + 1, lastError: msg, lastErrorAt: new Date().toISOString() });
+      Object.assign(mailState, { failed: mailState.failed + 1, lastError: msg, lastErrorAt: nowIso });
       console.error(`[mail] Resend ${r.status}: ${msg}`);
+      await recordMailMsg(msgId, {
+        id: msgId, dir: "out", kind: meta?.kind || "system", status: "failed", error: msg,
+        from: actualFrom, to: origTo, cc: ccList, subject: cleanSubject, text: cut(text, 20000),
+        by: meta?.by || "", byName: meta?.byName || "", toUserId: meta?.toUserId || "", at: nowIso,
+      });
       return { ok: false, status: r.status, error: msg };
     }
-    mailState.sent++; mailState.lastOkAt = new Date().toISOString();
-    return { ok: true, id: data?.id || "" };
+    mailState.sent++; mailState.lastOkAt = nowIso;
+    const saved = {
+      id: msgId, dir: "out", kind: meta?.kind || "system", status: "sent", resendId: data?.id || "",
+      from: actualFrom, to: origTo, cc: ccList, subject: cleanSubject, text: cut(text, 20000),
+      by: meta?.by || "", byName: meta?.byName || "", toUserId: meta?.toUserId || "",
+      replyToId: meta?.replyToId || "", at: nowIso,
+    };
+    await recordMailMsg(msgId, saved);
+    return { ok: true, id: data?.id || "", message: saved };
   } catch (error) {
-    Object.assign(mailState, { failed: mailState.failed + 1, lastError: cut(error.message, 300), lastErrorAt: new Date().toISOString() });
+    Object.assign(mailState, { failed: mailState.failed + 1, lastError: cut(error.message, 300), lastErrorAt: nowIso });
     console.error("[mail] request failed:", error.message);
+    await recordMailMsg(msgId, {
+      id: msgId, dir: "out", kind: meta?.kind || "system", status: "failed", error: cut(error.message, 300),
+      from: actualFrom, to: origTo, cc: ccList, subject: cleanSubject, text: cut(text, 20000),
+      by: meta?.by || "", byName: meta?.byName || "", toUserId: meta?.toUserId || "", at: nowIso,
+    });
     return { ok: false, error: "تعذّر الاتصال بخدمة البريد" };
   }
+}
+function manualMailHtml({ company, subject, text, byName, base }) {
+  const bodyHtml = h(text).replace(/\r\n/g, "\n").replace(/\n/g, "<br>");
+  return `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
+<body style="margin:0;background:#f3f5f9;font-family:Tahoma,Arial,sans-serif;direction:rtl;text-align:right">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f3f5f9"><tr><td align="center" style="padding:24px 12px">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:600px;background:#ffffff;border:1px solid #e6eaf0;border-radius:12px;overflow:hidden;direction:rtl;text-align:right">
+<tr><td style="background:#0e1726;color:#ffffff;padding:16px;font-size:15px;font-weight:700">${h(company)}<span style="font-weight:400;color:#aeb9c9;font-size:12px"> — البريد الإلكتروني</span></td></tr>
+<tr><td style="padding:18px 18px 8px;font-size:16px;font-weight:700;color:#0e1726">${h(subject)}</td></tr>
+<tr><td style="padding:8px 18px 20px;font-size:14px;line-height:1.75;color:#1f2a3c">${bodyHtml}</td></tr>
+<tr><td style="padding:12px 18px;border-top:1px solid #e6eaf0;font-size:12px;color:#7a8799">${byName ? `أُرسلت بواسطة: ${h(byName)} • ` : ""}${h(pubTime(new Date().toISOString()))} • <a href="${h(base)}/#mail" style="color:#257de0">فتح النظام</a></td></tr>
+</table></td></tr></table></body></html>`;
+}
+function verifySvixSignature(rawBuf, headers, secret) {
+  const id = String(headers["svix-id"] || "").trim();
+  const ts = String(headers["svix-timestamp"] || "").trim();
+  const sigHeader = String(headers["svix-signature"] || "").trim();
+  if (!id || !ts || !sigHeader || !secret) return false;
+  const tsNum = Number(ts);
+  if (!Number.isFinite(tsNum) || Math.abs(Math.floor(Date.now() / 1000) - tsNum) > 300) return false;
+  const keyPart = secret.startsWith("whsec_") ? secret.slice(6) : secret;
+  let keyBuf;
+  try { keyBuf = Buffer.from(keyPart, "base64"); } catch { return false; }
+  if (!keyBuf.length) return false;
+  const signed = `${id}.${ts}.${rawBuf.toString("utf8")}`;
+  const expected = crypto.createHmac("sha256", keyBuf).update(signed).digest("base64");
+  const expectedBuf = Buffer.from(expected, "utf8");
+  for (const part of sigHeader.split(/\s+/)) {
+    const [ver, val] = part.split(",", 2);
+    if (ver !== "v1" || !val) continue;
+    const actualBuf = Buffer.from(val, "utf8");
+    if (actualBuf.length === expectedBuf.length && crypto.timingSafeEqual(actualBuf, expectedBuf)) return true;
+  }
+  return false;
+}
+async function resendWebhook(req, res) {
+  if (!MAIL_WEBHOOK_SECRET) fail(503, "يلزم ضبط RESEND_WEBHOOK_SECRET لاستقبال البريد");
+  const raw = await readRaw(req, 2 * 1024 * 1024);
+  if (!verifySvixSignature(raw, req.headers, MAIL_WEBHOOK_SECRET)) fail(401, "توقيع Webhook غير صالح");
+  let event = {};
+  try { event = JSON.parse(raw.toString("utf8")); } catch { fail(400, "بيانات Webhook غير صالحة"); }
+  if (event?.type !== "email.received") return send(res, 200, { ok: true, ignored: true });
+  const d = event.data && typeof event.data === "object" ? event.data : {};
+  const emailId = String(d.email_id || d.id || "").trim();
+  const safeId = emailId && /^[a-zA-Z0-9_-]{4,80}$/.test(emailId)
+    ? `in_${emailId}`
+    : `in_${crypto.createHash("sha256").update(raw).digest("hex").slice(0, 32)}`;
+  let text = typeof d.text === "string" ? d.text : "";
+  let html = typeof d.html === "string" ? d.html : "";
+  let attachments = Array.isArray(d.attachments) ? d.attachments : [];
+  if (emailId && MAIL_KEY && (!text && !html)) {
+    try {
+      const r = await fetch(`${MAIL_RECEIVING_URL}/${encodeURIComponent(emailId)}`, {
+        headers: { authorization: `Bearer ${MAIL_KEY}` },
+        signal: AbortSignal.timeout(15000),
+      });
+      if (r.ok) {
+        const full = await r.json();
+        if (typeof full?.text === "string") text = full.text;
+        if (typeof full?.html === "string") html = full.html;
+        if (Array.isArray(full?.attachments)) attachments = full.attachments;
+      } else {
+        console.error(`[mail] Resend receiving fetch ${r.status} for ${emailId}`);
+      }
+    } catch (error) {
+      console.error("[mail] Resend receiving fetch failed:", error.message);
+    }
+  }
+  const cleanText = cut(text || stripHtmlText(html), 40000);
+  const toArr = (Array.isArray(d.to) ? d.to : (d.to ? [d.to] : [])).map(x => cut(String(x || ""), 200)).filter(Boolean);
+  const ccArr = (Array.isArray(d.cc) ? d.cc : (d.cc ? [d.cc] : [])).map(x => cut(String(x || ""), 200)).filter(Boolean);
+  const doc = {
+    id: safeId,
+    dir: "in",
+    resendId: emailId,
+    from: cut(String(d.from || ""), 240),
+    fromEmail: extractEmail(d.from),
+    to: toArr,
+    cc: ccArr,
+    subject: cut(String(d.subject || "(بدون عنوان)"), 240),
+    text: cleanText,
+    hasHtml: !!html,
+    attachments: attachments.slice(0, 20).map(a => ({
+      filename: cut(String(a?.filename || a?.name || "مرفق"), 160),
+      contentType: cut(String(a?.content_type || a?.contentType || ""), 100),
+    })),
+    at: d.created_at || new Date().toISOString(),
+    readBy: [],
+  };
+  await recordMailMsg(safeId, doc);
+  mailState.received++;
+  return send(res, 200, { ok: true, id: safeId });
 }
 const mailBase = req => MAIL_APP_URL || publicBase(req);
 const mailLink = (base, go) => `${base}/#${/^[a-zA-Z0-9_-]{1,80}$/.test(String(go || "")) ? go : "home"}`;
@@ -1384,16 +1578,139 @@ async function notify(req, res, user) {
     const box = boxes.get(to);
     const subject = list.length === 1 ? `${list[0].title}${list[0].pj ? " — " + list[0].pj : ""}` : `${list.length} مهام جديدة بانتظارك`;
     const ctx = { company, name: box.name, intro: list.length === 1 ? "مهمة جديدة بانتظارك:" : "مهام جديدة بانتظارك:", items: list, by: user.display_name || user.username, base };
-    const r = await sendMail({ to: box.email, subject: `${company}: ${subject}`, html: mailHtml(ctx), text: mailText(ctx), idem: `task-${list[0].id}-${Math.floor(Date.now() / MAIL_DEDUPE_MS)}` });
+    const r = await sendMail({
+      to: box.email, subject: `${company}: ${subject}`, html: mailHtml(ctx), text: mailText(ctx),
+      idem: `task-${list[0].id}-${Math.floor(Date.now() / MAIL_DEDUPE_MS)}`,
+      meta: { kind: "notify", by: user.id, byName: user.display_name || user.username, toUserId: to },
+    });
     if (r.ok) sent++;
   }));
   return send(res, 200, { enabled: true, sent });
 }
-async function mailStatus(res, user) {
+async function mailStatus(req, res, user) {
   const { perms } = await permissionsFor(user);
-  const out = { enabled: !!MAIL_KEY };
-  if (perms.has("admin.users")) Object.assign(out, { from: MAIL_FROM, testTo: MAIL_TEST_TO, trial: /@resend\.dev>?$/i.test(MAIL_FROM), sent: mailState.sent, failed: mailState.failed, lastError: mailState.lastError, lastErrorAt: mailState.lastErrorAt, lastOkAt: mailState.lastOkAt });
+  const cfg = await mailSettings();
+  const { rows } = await pool.query("SELECT data FROM npi_records WHERE collection='_mailmsg' AND data->>'dir'='in'");
+  const unread = rows.filter(r => !Array.isArray(r.data?.readBy) || !r.data.readBy.includes(user.id)).length;
+  const out = {
+    enabled: !!MAIL_KEY,
+    webhookConfigured: !!MAIL_WEBHOOK_SECRET,
+    from: cfg.from,
+    replyTo: cfg.replyTo,
+    unread,
+  };
+  if (perms.has("admin.users")) {
+    Object.assign(out, {
+      testTo: MAIL_TEST_TO,
+      trial: /@resend\.dev>?$/i.test(cfg.from),
+      webhookUrl: `${mailBase(req)}/api/webhooks/resend`,
+      sent: mailState.sent,
+      failed: mailState.failed,
+      received: mailState.received,
+      lastError: mailState.lastError,
+      lastErrorAt: mailState.lastErrorAt,
+      lastOkAt: mailState.lastOkAt,
+    });
+  }
   return send(res, 200, out);
+}
+async function mailMessages(res, user) {
+  const { perms } = await permissionsFor(user);
+  const isAdminUser = perms.has("admin.users");
+  const { rows } = await pool.query("SELECT id,data FROM npi_records WHERE collection='_mailmsg' ORDER BY updated_at DESC LIMIT 300");
+  const inbound = [];
+  const outbound = [];
+  for (const row of rows) {
+    const d = row.data || {};
+    if (d.dir === "in") {
+      inbound.push({
+        id: row.id,
+        from: d.from || "",
+        fromEmail: d.fromEmail || extractEmail(d.from),
+        to: Array.isArray(d.to) ? d.to : [],
+        cc: Array.isArray(d.cc) ? d.cc : [],
+        subject: d.subject || "(بدون عنوان)",
+        text: d.text || "",
+        attachments: Array.isArray(d.attachments) ? d.attachments : [],
+        at: d.at || "",
+        read: Array.isArray(d.readBy) && d.readBy.includes(user.id),
+      });
+    } else if (d.dir === "out") {
+      const canSee = isAdminUser || d.kind === "manual" || d.by === user.id || d.toUserId === user.id;
+      if (!canSee) continue;
+      outbound.push({
+        id: row.id,
+        kind: d.kind || "system",
+        status: d.status || "sent",
+        error: d.error || "",
+        from: d.from || "",
+        to: Array.isArray(d.to) ? d.to : (d.to ? [d.to] : []),
+        cc: Array.isArray(d.cc) ? d.cc : [],
+        subject: d.subject || "",
+        text: d.text || "",
+        byName: d.byName || "",
+        at: d.at || "",
+      });
+    }
+  }
+  return send(res, 200, { inbound, outbound, unread: inbound.filter(m => !m.read).length });
+}
+async function mailSend(req, res, user) {
+  checkOrigin(req);
+  if (!MAIL_KEY) return send(res, 200, { ok: false, error: "البريد غير مفعّل: أضف RESEND_API_KEY في أسرار الخادم" });
+  if (!mailAllow("manual:" + user.id, 30, 3600 * 1000)) return send(res, 429, { error: "تجاوزت الحد المسموح للإرسال اليدوي مؤقتاً" });
+  const body = await readBody(req, 256 * 1024);
+  const parseList = v => (Array.isArray(v) ? v : String(v || "").split(/[,،;\n]+/)).map(s => s.trim()).filter(Boolean).slice(0, 10);
+  const to = parseList(body.to);
+  const cc = parseList(body.cc);
+  const subject = cut(String(body.subject || "").trim(), 200);
+  const text = cut(String(body.text || "").trim(), 20000);
+  if (!to.length || !to.every(emailOK)) fail(400, "أدخل بريداً إلكترونياً صالحاً للمستلم");
+  if (cc.length && !cc.every(emailOK)) fail(400, "أدخل بريداً إلكترونياً صالحاً في حقل النسخة (CC)");
+  if (!subject) fail(400, "أدخل عنوان الرسالة");
+  if (!text) fail(400, "أدخل نص الرسالة");
+  const company = await companyName();
+  const base = mailBase(req);
+  const byName = user.display_name || user.username;
+  const html = manualMailHtml({ company, subject, text, byName, base });
+  const cfg = await mailSettings();
+  const box = (await teamMailbox([user.id])).get(user.id);
+  const replyTo = cfg.replyTo || box?.email || "";
+  const r = await sendMail({
+    to, cc, subject, html, text, replyTo,
+    meta: { kind: "manual", by: user.id, byName, replyToId: cleanId(String(body.replyToId || "")) ? String(body.replyToId) : "" },
+  });
+  return send(res, 200, { ok: r.ok, id: r.id || "", message: r.message || null, error: r.ok ? "" : r.error });
+}
+async function mailMarkRead(req, res, user) {
+  checkOrigin(req);
+  const body = await readBody(req, 16 * 1024);
+  const id = String(body.id || "").trim();
+  if (!id || id.length > 100 || !/^in_[a-zA-Z0-9_-]+$/.test(id)) fail(400, "معرّف الرسالة غير صالح");
+  await serialized(async () => {
+    const { rows } = await pool.query("SELECT data FROM npi_records WHERE collection='_mailmsg' AND id=$1", [id]);
+    if (!rows[0]) return;
+    const d = rows[0].data || {};
+    const readBy = Array.isArray(d.readBy) ? [...new Set([...d.readBy, user.id])] : [user.id];
+    await pool.query("UPDATE npi_records SET data=$2::jsonb WHERE collection='_mailmsg' AND id=$1", [id, JSON.stringify({ ...d, readBy })]);
+  });
+  return send(res, 200, { ok: true });
+}
+async function mailConfig(req, res, user) {
+  checkOrigin(req);
+  const { perms } = await permissionsFor(user);
+  if (!perms.has("admin.users")) fail(403, "لا تملك صلاحية إعدادات البريد");
+  const body = await readBody(req, 16 * 1024);
+  const from = String(body.from || "").trim();
+  const replyTo = String(body.replyTo || "").trim();
+  if (from && !fromHeaderOK(from)) fail(400, "صيغة عنوان المرسل غير صالحة (مثال: NPI <info@domain.com>)");
+  if (replyTo && !emailOK(replyTo)) fail(400, "صيغة بريد الاستقبال / الرد غير صالحة");
+  await pool.query(
+    "INSERT INTO npi_records(collection,id,data) VALUES('meta','mail',$1::jsonb) ON CONFLICT (collection,id) DO UPDATE SET data=EXCLUDED.data,updated_at=now()",
+    [JSON.stringify({ from, replyTo, updatedBy: user.id, updatedAt: new Date().toISOString() })],
+  );
+  await appendAudit(user, "update", "meta", "mail", { from: from || MAIL_FROM, replyTo });
+  return send(res, 200, { ok: true, from: from || MAIL_FROM, replyTo });
 }
 async function mailTest(req, res, user) {
   checkOrigin(req);
@@ -1405,7 +1722,10 @@ async function mailTest(req, res, user) {
   if (!box) return send(res, 200, { ok: false, error: "أضف بريدك الإلكتروني في حسابك أولاً" });
   const base = mailBase(req);
   const ctx = { company: await companyName(), name: box.name, intro: "رسالة تجريبية للتأكد من وصول إشعارات النظام إلى بريدك.", items: [{ pj: "", title: "إشعارات البريد تعمل", sub: "ستصلك رسالة عند كل مهمة جديدة بانتظارك في النظام.", link: `${base}/#home` }], by: "", base };
-  const r = await sendMail({ to: box.email, subject: `${ctx.company}: رسالة تجريبية`, html: mailHtml(ctx), text: mailText(ctx) });
+  const r = await sendMail({
+    to: box.email, subject: `${ctx.company}: رسالة تجريبية`, html: mailHtml(ctx), text: mailText(ctx),
+    meta: { kind: "test", by: user.id, byName: user.display_name || user.username, toUserId: user.id },
+  });
   return send(res, 200, { ok: r.ok, to: MAIL_TEST_TO || box.email, error: r.ok ? "" : r.error });
 }
 // the client answered an approval link: whoever sent the link is told (there is no browser of ours in that step)
@@ -1417,9 +1737,13 @@ async function mailClientAnswer(req, approval, id, choiceLabel) {
   const dec = approval.decision || {};
   const ctx = { company: await companyName(), name: box.name, intro: "وصل رد العميل على طلب الموافقة:", by: "", base,
     items: [{ pj: "", title: `رد العميل: ${choiceLabel} — ${cut(approval.view?.title || approval.title, 200)}`, sub: `${dec.name || ""}${dec.note ? " • " + cut(dec.note, 200) : ""}`, link: mailLink(base, approval.project ? `project-${approval.project}` : "home") }] };
-  await sendMail({ to: box.email, subject: `${ctx.company}: رد العميل (${choiceLabel}) — ${cut(approval.view?.title || approval.title, 120)}`, html: mailHtml(ctx), text: mailText(ctx), idem: `client-${id}` });
+  await sendMail({
+    to: box.email, subject: `${ctx.company}: رد العميل (${choiceLabel}) — ${cut(approval.view?.title || approval.title, 120)}`, html: mailHtml(ctx), text: mailText(ctx), idem: `client-${id}`,
+    meta: { kind: "client", toUserId: approval.by },
+  });
 }
 async function handleApi(req, res, url) {
+  if (req.method === "POST" && url.pathname === "/api/webhooks/resend") return resendWebhook(req, res);
   if (req.method === "GET" && url.pathname === "/api/session") {
     const user = await readUserBySession(req);
     return send(res, 200, { authenticated: !!user, setupRequired: !(await hasSetup()), user: user ? publicUser(user) : null });
@@ -1468,7 +1792,11 @@ async function handleApi(req, res, url) {
   if (req.method === "POST" && url.pathname === "/api/ai/chat") return aiRelay(req, res, user);
   if (req.method === "POST" && url.pathname === "/api/files") return uploadFile(req, res, user);
   if (req.method === "POST" && url.pathname === "/api/stamps") return saveStamp(req, res, user);
-  if (req.method === "GET" && url.pathname === "/api/mail/status") return mailStatus(res, user);
+  if (req.method === "GET" && url.pathname === "/api/mail/status") return mailStatus(req, res, user);
+  if (req.method === "GET" && url.pathname === "/api/mail/messages") return mailMessages(res, user);
+  if (req.method === "POST" && url.pathname === "/api/mail/send") return mailSend(req, res, user);
+  if (req.method === "POST" && url.pathname === "/api/mail/read") return mailMarkRead(req, res, user);
+  if (req.method === "POST" && url.pathname === "/api/mail/config") return mailConfig(req, res, user);
   if (req.method === "POST" && url.pathname === "/api/mail/test") return mailTest(req, res, user);
   if (req.method === "POST" && url.pathname === "/api/notify") return notify(req, res, user);
   if (req.method === "GET" && url.pathname === "/api/data") return send(res, 200, await getVisibleData(user));
