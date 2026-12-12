@@ -12,7 +12,7 @@ const scrypt = promisify(crypto.scrypt);
 const COLLECTIONS = [
   "team", "items", "suppliers", "templates", "projects", "mreqs", "issues",
   "prs", "grns", "returns", "dlogs", "overruns", "claims", "moves", "costs",
-  "spay", "meta", "clients", "audit", "ftasks", "sales",
+  "spay", "meta", "clients", "audit", "ftasks", "sales", "approvals",
 ];
 const PROJECT_STAGES = ["lead", "study", "budget", "budget_review", "quote", "contract_review", "setup", "planning", "execution", "handover_review", "close_review", "closed"];
 const DEFAULT_PERMS = {
@@ -391,9 +391,12 @@ function collectionAllowedRead(col, user, perms) {
   if (["prs", "grns"].includes(col)) return perms.has("view.purchasing") || perms.has("see.money");
   if (col === "clients") return perms.has("view.clients") || perms.has("clients.manage") || perms.has("projects.all");
   if (col === "sales") return canReadSales(perms);
+  if (col === "approvals") return canManageApprovals(perms);
   if (col === "meta") return true;
   return true;
 }
+// Client approval links: the record id is the secret the client receives, so only the roles that negotiate with the client read or create them.
+const canManageApprovals = perms => perms.has("projects.all") && perms.has("see.money") && perms.has("view.finance");
 function canSeeProject(project, user, perms, base) {
   if (!project) return false;
   if (perms.has("projects.all")) return true;
@@ -428,9 +431,10 @@ function visibleMeta(id, record, perms) {
 }
 async function getVisibleData(user) {
   const { base, perms } = await permissionsFor(user);
-  const { rows } = await pool.query("SELECT collection,id,data FROM npi_records WHERE collection<>'_file'");
+  // collections whose name starts with "_" (files, document stamps) are internal and never part of the application data
+  const { rows } = await pool.query("SELECT collection,id,data FROM npi_records WHERE left(collection,1)<>'_'");
   const all = Object.fromEntries(COLLECTIONS.map(c => [c, {}]));
-  for (const row of rows) all[row.collection][row.id] = { ...row.data, id: row.id };
+  for (const row of rows) if (all[row.collection]) all[row.collection][row.id] = { ...row.data, id: row.id };
   const out = Object.fromEntries(COLLECTIONS.map(c => [c, {}]));
   const projectMap = all.projects || {};
   for (const col of COLLECTIONS) {
@@ -750,7 +754,28 @@ async function healNegativeStock() {
     return negative.length;
   });
 }
+const validDay = v => /^\d{4}-\d{2}-\d{2}$/.test(String(v)) && !Number.isNaN(Date.parse(v));
+const dayLimit = () => new Date(Date.now() + 24 * 3600 * 1000).toISOString().slice(0, 10);
+function recordRuleError(col, record, existing, all) {
+  if (col === "issues" && record.date !== undefined && record.date !== existing?.date) {
+    if (!validDay(record.date) || record.date > dayLimit()) return "تاريخ الصرف غير صحيح";
+    const req = record.mreq ? all.mreqs?.[record.mreq] : null;
+    const asked = req ? (req.date || String(req.at || "").slice(0, 10)) : "";
+    if (asked && record.date < asked) return "تاريخ الصرف لا يسبق تاريخ طلب المواد";
+  }
+  if (col === "costs" && !existing) {
+    // An expense voucher is always booked on a line of the project budget (labour, equipment or indirect); materials go through the warehouse.
+    const line = (all.projects?.[record.project]?.budget?.res || []).find(l => l.id === record.resId);
+    if (!line || line.cat === "material" || line.excluded) return "سند المصروف يُسجَّل على بند من بنود موازنة المشروع";
+    if (line.cat !== record.cat) return "تصنيف المصروف لا يطابق بند الموازنة";
+    if (!(num(record.amount) > 0)) return "مبلغ المصروف غير صحيح";
+    if (!validDay(record.date) || record.date > dayLimit()) return "تاريخ المصروف غير صحيح";
+  }
+  return null;
+}
 function stockRuleError(col, record, existing, all) {
+  const general = recordRuleError(col, record, existing, all);
+  if (general) return general;
   if (col === "issues") return issueError(record, existing, all);
   if (col === "moves") return moveError(record, existing, all);
   if (col === "returns") return returnError(record, existing, all);
@@ -847,6 +872,7 @@ function canWriteCollection(col, record, user, perms, base, existing, all) {
       && ["issue", "transfer", "return", "grn", "site", "adj", "open"].includes(record.kind);
   }
   if (col === "ftasks") return perms.has("tasks.assign") || record.by === user.id || record.assignee === user.id;
+  if (col === "approvals") return canManageApprovals(perms) && /^[a-f0-9]{32}$/.test(String(record.id)) && !!record.project && (!existing || existing.project === record.project);
   return false;
 }
 function canDeleteCollection(col, record, user, perms, base) {
@@ -878,9 +904,10 @@ async function appendAudit(user, action, collection, id, record) {
   );
 }
 async function currentRecordMap() {
-  const { rows } = await pool.query("SELECT collection,id,data FROM npi_records WHERE collection<>'_file'");
+  // collections whose name starts with "_" (files, document stamps) are internal and never part of the application data
+  const { rows } = await pool.query("SELECT collection,id,data FROM npi_records WHERE left(collection,1)<>'_'");
   const all = Object.fromEntries(COLLECTIONS.map(c => [c, {}]));
-  for (const row of rows) all[row.collection][row.id] = { ...row.data, id: row.id };
+  for (const row of rows) if (all[row.collection]) all[row.collection][row.id] = { ...row.data, id: row.id };
   return all;
 }
 async function persistUserRecord(id, input, user, isNew = false, req) {
@@ -1025,6 +1052,217 @@ async function bootstrap(req, res) {
     client.release();
   }
 }
+/* ---------- Document stamps (QR) and client approval links: public, read-only pages ---------- */
+/* QR code (ISO 18004), byte mode, error-correction levels L and M, versions 1-40. Returns {n, m} where m[y][x] is 1 for a dark module. */
+function qrMatrix(text,lvl){
+  const ECC={L:[7,10,15,20,26,18,20,24,30,18,20,24,26,30,22,24,28,30,28,28,28,28,30,30,26,28,30,30,30,30,30,30,30,30,30,30,30,30,30,30],M:[10,16,26,18,24,16,18,22,22,26,30,22,22,24,24,28,28,26,26,26,26,28,28,28,28,28,28,28,28,28,28,28,28,28,28,28,28,28,28,28]};
+  const BLK={L:[1,1,1,1,1,2,2,2,2,4,4,4,4,4,6,6,6,6,7,8,8,9,9,10,12,12,12,13,14,15,16,17,18,19,19,20,21,22,24,25],M:[1,1,1,2,2,4,4,4,5,5,5,8,9,9,10,10,11,13,14,16,17,17,18,20,21,23,25,26,28,29,31,33,35,37,38,40,43,45,47,49]};
+  lvl=lvl==='L'?'L':'M';const data=[...new TextEncoder().encode(String(text))];
+  const raw=v=>{let r=(16*v+128)*v+64;if(v>=2){const a=Math.floor(v/7)+2;r-=(25*a-10)*a-55;if(v>=7)r-=36}return r};
+  const cap=v=>Math.floor(raw(v)/8)-ECC[lvl][v-1]*BLK[lvl][v-1];
+  let v=1;for(;v<=40;v++){if(4+(v<10?8:16)+data.length*8<=cap(v)*8)break}if(v>40)throw new Error('qr: too long');
+  const bits=[];const put=(val,len)=>{for(let i=len-1;i>=0;i--)bits.push((val>>>i)&1)};
+  put(4,4);put(data.length,v<10?8:16);data.forEach(b=>put(b,8));const total=cap(v)*8;put(0,Math.min(4,total-bits.length));while(bits.length%8)bits.push(0);
+  for(let pad=0xEC;bits.length<total;pad^=0xEC^0x11)put(pad,8);
+  const cw=[];for(let i=0;i<bits.length;i+=8)cw.push(bits.slice(i,i+8).reduce((a,b)=>a<<1|b,0));
+  const mul=(x,y)=>{let z=0;for(let i=7;i>=0;i--){z=(z<<1)^((z>>>7)*0x11D);z^=((y>>>i)&1)*x}return z&255};
+  const el=ECC[lvl][v-1],nb=BLK[lvl][v-1],rawCw=Math.floor(raw(v)/8),short=nb-rawCw%nb,sl=Math.floor(rawCw/nb);
+  const gen=[];for(let i=0;i<el-1;i++)gen.push(0);gen.push(1);let root=1;for(let i=0;i<el;i++){for(let j=0;j<el;j++){gen[j]=mul(gen[j],root);if(j+1<el)gen[j]^=gen[j+1]}root=mul(root,2)}
+  const blocks=[];for(let i=0,k=0;i<nb;i++){const d=cw.slice(k,k+sl-el+(i<short?0:1));k+=d.length;const rem=gen.map(()=>0);d.forEach(b=>{const f=b^rem.shift();rem.push(0);gen.forEach((g,j)=>rem[j]^=mul(g,f))});blocks.push({d,e:rem})}
+  const out=[];for(let i=0;i<=sl-el;i++)blocks.forEach((b,j)=>{if(i<b.d.length&&(i!==sl-el||j>=short))out.push(b.d[i])});for(let i=0;i<el;i++)blocks.forEach(b=>out.push(b.e[i]));
+  const n=v*4+17;const build=mask=>{const m=[],fn=[];for(let i=0;i<n;i++){m.push(new Array(n).fill(0));fn.push(new Array(n).fill(0))}
+    const set=(x,y,d)=>{m[y][x]=d?1:0;fn[y][x]=1};
+    for(let i=0;i<n;i++){set(6,i,i%2===0);set(i,6,i%2===0)}
+    const finder=(cx,cy)=>{for(let dy=-4;dy<=4;dy++)for(let dx=-4;dx<=4;dx++){const d=Math.max(Math.abs(dx),Math.abs(dy)),x=cx+dx,y=cy+dy;if(x>=0&&x<n&&y>=0&&y<n)set(x,y,d!==2&&d!==4)}};
+    finder(3,3);finder(n-4,3);finder(3,n-4);
+    const al=[];if(v>1){const na=Math.floor(v/7)+2,step=v===32?26:Math.ceil((v*4+4)/(na*2-2))*2;al.push(6);for(let p=n-7;al.length<na;p-=step)al.splice(1,0,p)}
+    al.forEach((ay,i)=>al.forEach((ax,j)=>{if((i===0&&j===0)||(i===0&&j===al.length-1)||(i===al.length-1&&j===0))return;for(let dy=-2;dy<=2;dy++)for(let dx=-2;dx<=2;dx++)set(ax+dx,ay+dy,Math.max(Math.abs(dx),Math.abs(dy))!==1)}));
+    const fd=(lvl==='L'?1:0)<<3|mask;let rem=fd;for(let i=0;i<10;i++)rem=(rem<<1)^((rem>>>9)*0x537);const fb=(fd<<10|rem)^0x5412;const bit=i=>(fb>>>i)&1;
+    for(let i=0;i<=5;i++)set(8,i,bit(i));set(8,7,bit(6));set(8,8,bit(7));set(7,8,bit(8));for(let i=9;i<15;i++)set(14-i,8,bit(i));
+    for(let i=0;i<8;i++)set(n-1-i,8,bit(i));for(let i=8;i<15;i++)set(8,n-15+i,bit(i));set(8,n-8,1);
+    if(v>=7){let r=v;for(let i=0;i<12;i++)r=(r<<1)^((r>>>11)*0x1F25);const vb=v<<12|r;for(let i=0;i<18;i++){const b=(vb>>>i)&1,a=n-11+i%3,c=Math.floor(i/3);set(a,c,b);set(c,a,b)}}
+    let k=0;for(let right=n-1;right>=1;right-=2){if(right===6)right=5;for(let vert=0;vert<n;vert++)for(let j=0;j<2;j++){const x=right-j,up=((right+1)&2)===0,y=up?n-1-vert:vert;if(!fn[y][x]&&k<out.length*8){m[y][x]=(out[k>>>3]>>>(7-(k&7)))&1;k++}}}
+    for(let y=0;y<n;y++)for(let x=0;x<n;x++){if(fn[y][x])continue;const inv=[(x+y)%2===0,y%2===0,x%3===0,(x+y)%3===0,(Math.floor(x/3)+Math.floor(y/2))%2===0,x*y%2+x*y%3===0,(x*y%2+x*y%3)%2===0,((x+y)%2+x*y%3)%2===0][mask];if(inv)m[y][x]^=1}
+    return m};
+  const penalty=m=>{let p=0,dark=0;const line=get=>{let run=0,col=-1,hist=0;for(let i=0;i<n;i++){const c=get(i);if(c===col){run++;if(run===5)p+=3;else if(run>5)p++}else{col=c;run=1}hist=((hist<<1)|c)&0x7FF;if(i>=10&&(hist===0x05D||hist===0x5D0))p+=40}};
+    for(let y=0;y<n;y++){line(x=>m[y][x]);line(x=>m[x][y]);for(let x=0;x<n;x++){dark+=m[y][x];if(x<n-1&&y<n-1&&m[y][x]===m[y][x+1]&&m[y][x]===m[y+1][x]&&m[y][x]===m[y+1][x+1])p+=3}}
+    return p+Math.floor(Math.abs(dark*20-n*n*10)/(n*n))*10};
+  let best=null,bp=Infinity;for(let mask=0;mask<8;mask++){const m=build(mask),p=penalty(m);if(p<bp){bp=p;best=m}}
+  return{n,m:best,v};
+}
+function qrSvg(text, size = 132) {
+  const q = qrMatrix(text, "M");
+  let d = "";
+  for (let r = 0; r < q.n; r++) for (let c = 0; c < q.n; c++) if (q.m[r][c]) d += `M${c + 2} ${r + 2}h1v1h-1z`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${q.n + 4} ${q.n + 4}" width="${size}" height="${size}" role="img" aria-label="QR"><rect width="100%" height="100%" fill="#fff"/><path d="${d}" fill="#0E1A2A"/></svg>`;
+}
+const h = v => String(v ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const cut = (v, n = 200) => String(v ?? "").replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, "").slice(0, n);
+const pubTime = iso => {
+  const d = new Date(iso);
+  if (!iso || Number.isNaN(d.getTime())) return "";
+  if (/^\d{4}-\d{2}-\d{2}$/.test(String(iso))) return String(iso).replace(/-/g, "/");
+  const p = Object.fromEntries(new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Riyadh", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false }).formatToParts(d).map(x => [x.type, x.value]));
+  return `${p.year}/${p.month}/${p.day} ${p.hour}:${p.minute}`;
+};
+// What a page may show is a snapshot composed by the application when the document was issued; it is cleaned and size-limited here.
+function cleanView(v) {
+  const src = v && typeof v === "object" ? v : {};
+  const pairs = (list, n) => (Array.isArray(list) ? list : []).slice(0, n).filter(r => Array.isArray(r)).map(r => [cut(r[0], 80), cut(r[1], 300)]);
+  const marks = s => (["ok", "wait", "no", "review"].includes(s) ? s : "wait");
+  const out = {
+    title: cut(src.title, 160), kind: cut(src.kind, 40), ref: cut(src.ref, 200), project: cut(src.project, 160), ask: cut(src.ask, 200),
+    rows: pairs(src.rows, 24), totals: pairs(src.totals, 12), next: cut(src.next, 240),
+    signers: (Array.isArray(src.signers) ? src.signers : []).slice(0, 20).map(s => ({ t: cut(s?.t, 80), n: cut(s?.n, 120), at: cut(s?.at, 40), s: marks(s?.s) })),
+    trail: (Array.isArray(src.trail) ? src.trail : []).slice(0, 80).map(s => ({ w: cut(s?.w, 160), n: cut(s?.n, 120), at: cut(s?.at, 40), s: marks(s?.s) })),
+    sections: (Array.isArray(src.sections) ? src.sections : []).slice(0, 60).map(s => ({ h: cut(s?.h, 160), t: cut(s?.t, 6000) })),
+  };
+  if (src.lines && Array.isArray(src.lines.cols) && Array.isArray(src.lines.rows)) {
+    const cols = src.lines.cols.slice(0, 8).map(c => cut(c, 60));
+    out.lines = { cols, rows: src.lines.rows.slice(0, 200).filter(Array.isArray).map(r => cols.map((_, i) => cut(r[i], 200))) };
+  }
+  if (JSON.stringify(out).length > 220000) fail(413, "بيانات المستند أكبر من المسموح");
+  if (!out.title) fail(400, "عنوان المستند مطلوب");
+  return out;
+}
+async function companyName() {
+  const { rows } = await pool.query("SELECT data->>'nameAr' AS n FROM npi_records WHERE collection='meta' AND id='company'");
+  return rows[0]?.n || "NPI";
+}
+const MARK = { ok: ["✓", "ok"], wait: ["…", "wait"], no: ["✗", "no"], review: ["↺", "wait"] };
+function viewHtml(v) {
+  const table = (cols, rows) => `<div class="tw"><table><thead><tr>${cols.map(c => `<th>${h(c)}</th>`).join("")}</tr></thead><tbody>${rows.map(r => `<tr>${r.map(c => `<td>${h(c)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
+  const steps = (list, key) => `<ol class="steps">${list.map(s => `<li class="${MARK[s.s][1]}"><span class="mk">${MARK[s.s][0]}</span><div><b>${h(s[key])}</b>${s.n && key !== "n" ? `<span>${h(s.n)}</span>` : ""}${s.at ? `<time>${h(pubTime(s.at))}</time>` : s.s === "wait" ? "<time>بانتظار الإجراء</time>" : ""}</div></li>`).join("")}</ol>`;
+  return `${v.rows.length ? `<dl>${v.rows.map(r => `<dt>${h(r[0])}</dt><dd>${h(r[1])}</dd>`).join("")}</dl>` : ""}
+${v.lines?.rows?.length ? table(v.lines.cols, v.lines.rows) : ""}
+${v.totals.length ? `<dl class="tot">${v.totals.map(r => `<dt>${h(r[0])}</dt><dd>${h(r[1])}</dd>`).join("")}</dl>` : ""}
+${v.sections.length ? `<details><summary>نص المستند كاملاً (${v.sections.length} بند)</summary>${v.sections.map(s => `<h3>${h(s.h)}</h3><p class="pre">${h(s.t)}</p>`).join("")}</details>` : ""}
+${v.signers.length ? `<h2>اعتمادات هذا المستند</h2>${steps(v.signers, "t")}` : ""}
+${v.trail.length ? `<h2>تسلسل اعتمادات المشروع</h2>${steps(v.trail, "w")}` : ""}
+${v.next ? `<p class="next">${h(v.next)}</p>` : ""}`;
+}
+function sendPage(res, status, title, body) {
+  const html = `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>${h(title)}</title><style>
+*{box-sizing:border-box}body{margin:0;background:#F3F5F8;color:#152235;font:15px/1.7 "Segoe UI",Tahoma,Arial,sans-serif}
+main{max-width:760px;margin:0 auto;padding:18px 14px 40px}header{display:flex;align-items:center;gap:10px;margin-bottom:14px}header b{font-size:17px}header span{color:#6B7686;font-size:13px}
+.card{background:#fff;border:1px solid #D7DDE5;border-radius:12px;padding:18px;margin-bottom:14px}h1{font-size:20px;margin:0 0 4px}h2{font-size:15px;margin:22px 0 8px}h3{font-size:14px;margin:14px 0 2px}
+.badge{display:inline-block;padding:3px 12px;border-radius:99px;font-size:13px;font-weight:600}.badge.ok{background:#E3F4EA;color:#17603A}.badge.no{background:#FBE6E4;color:#9B2C22}.badge.wait{background:#FFF1D6;color:#8A5A00}
+dl{display:grid;grid-template-columns:minmax(110px,34%) 1fr;gap:0;margin:12px 0;border:1px solid #D7DDE5;border-radius:8px;overflow:hidden}dt,dd{margin:0;padding:7px 10px;border-bottom:1px solid #E6EAF0}dt{background:#F6F8FA;color:#5D6B7E;font-size:13.5px}dl>:nth-last-child(-n+2){border-bottom:0}dl.tot dd{font-weight:600;text-align:left;direction:ltr}
+.tw{overflow-x:auto;margin:12px 0}table{border-collapse:collapse;width:100%;font-size:14px}th,td{border:1px solid #D7DDE5;padding:6px 8px;text-align:right;vertical-align:top}th{background:#EEF1F5}
+.steps{list-style:none;margin:0;padding:0}.steps li{display:flex;gap:10px;padding:8px 0;border-bottom:1px dashed #D7DDE5}.steps li:last-child{border-bottom:0}.steps .mk{flex:none;width:26px;height:26px;border-radius:50%;display:grid;place-items:center;font-weight:700;background:#FFF1D6;color:#8A5A00}.steps li.ok .mk{background:#E3F4EA;color:#17603A}.steps li.no .mk{background:#FBE6E4;color:#9B2C22}.steps b{display:block;font-weight:600}.steps span{display:block;color:#3A4658;font-size:13.5px}.steps time{display:block;color:#6B7686;font-size:12.5px;direction:ltr;text-align:right}
+.next{background:#EAF2FB;border-radius:8px;padding:9px 12px;font-weight:600}.pre{white-space:pre-wrap;margin:0}.muted{color:#6B7686;font-size:13px}.warn{background:#FFF1D6;border-radius:8px;padding:9px 12px}
+details{margin:12px 0;border:1px solid #D7DDE5;border-radius:8px;padding:8px 12px}summary{cursor:pointer;font-weight:600}
+label{display:block;font-weight:600;margin:12px 0 4px}input[type=text],textarea{width:100%;font:inherit;padding:9px 10px;border:1px solid #9AA5B4;border-radius:8px;background:#fff}textarea{min-height:84px}
+.btns{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}button{font:inherit;font-weight:700;border:0;border-radius:9px;padding:11px 18px;cursor:pointer;color:#fff;flex:1;min-width:150px}button.ok{background:#1E7B4A}button.no{background:#B3261E}button.rev{background:#3A5F8A}
+.qr{display:flex;gap:14px;align-items:center;flex-wrap:wrap}.qr svg{border:1px solid #D7DDE5;border-radius:8px}
+@media print{body{background:#fff}.card{border:0;padding:0}.btns,form{display:none}}
+</style></head><body><main>${body}</main></body></html>`;
+  res.writeHead(status, {
+    "Content-Type": "text/html; charset=utf-8", "Content-Length": Buffer.byteLength(html), "Cache-Control": "no-store",
+    // same-origin: the link (which holds the client's code) is never sent to another site, and the browser still sends Origin with the form
+    "X-Content-Type-Options": "nosniff", "Referrer-Policy": "same-origin", "X-Robots-Tag": "noindex, nofollow", "X-Frame-Options": "DENY",
+    "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+  });
+  res.end(html);
+}
+const pubHits = new Map();
+function pubAllow(req, max) {
+  const ip = String(req.headers["x-forwarded-for"] || req.socket.remoteAddress || "").split(",")[0].trim() || "?";
+  const now = Date.now();
+  const list = (pubHits.get(ip) || []).filter(t => now - t < 10 * 60 * 1000);
+  if (list.length >= max) return false;
+  list.push(now); pubHits.set(ip, list);
+  if (pubHits.size > 5000) for (const [k, v] of pubHits) if (!v.some(t => now - t < 10 * 60 * 1000)) pubHits.delete(k);
+  return true;
+}
+const publicBase = req => {
+  const proto = String(req.headers["x-forwarded-proto"] || "").split(",")[0].trim() || (req.socket.encrypted ? "https" : "http");
+  return `${proto}://${req.headers["x-forwarded-host"] || req.headers.host}`;
+};
+const pageHead = name => `<header><b>${h(name)}</b><span>نظام إدارة المشاريع</span></header>`;
+const notFoundPage = (res, name, text) => sendPage(res, 404, "غير موجود", `${pageHead(name)}<div class="card"><h1>${h(text)}</h1><p class="muted">تأكد من الرابط أو امسح الرمز من المستند الأصلي مرة أخرى.</p></div>`);
+
+async function saveStamp(req, res, user) {
+  checkOrigin(req);
+  const body = await readBody(req, 512 * 1024);
+  const view = cleanView(body);
+  const { perms, base } = await permissionsFor(user);
+  if (view.project) {
+    const { rows } = await pool.query("SELECT data FROM npi_records WHERE collection='projects' AND id=$1", [view.project]);
+    if (!rows[0] || !canSeeProject({ ...rows[0].data, id: view.project }, user, perms, base)) fail(403, "لا تملك صلاحية هذا المشروع");
+  }
+  const hash = crypto.createHash("sha256").update(stableJson({ kind: view.kind, ref: view.ref, title: view.title, rows: view.rows, signers: view.signers })).digest("hex");
+  const now = new Date().toISOString();
+  return serialized(async () => {
+    const found = await pool.query("SELECT id,data FROM npi_records WHERE collection='_stamp' AND data->>'hash'=$1 LIMIT 1", [hash]);
+    if (found.rows[0]) {
+      const d = found.rows[0].data;
+      const next = { ...d, view: { ...d.view, trail: view.trail, next: view.next }, prints: (Number(d.prints) || 1) + 1, lastAt: now, lastBy: user.display_name };
+      await pool.query("UPDATE npi_records SET data=$2::jsonb,updated_at=now() WHERE collection='_stamp' AND id=$1", [found.rows[0].id, JSON.stringify(next)]);
+      return send(res, 200, { id: found.rows[0].id });
+    }
+    const id = BigInt("0x" + crypto.randomBytes(8).toString("hex")).toString(36).padStart(13, "0").slice(-10);
+    const doc = { hash, kind: view.kind, ref: view.ref, project: view.project, view, by: user.id, byName: user.display_name, at: now, prints: 1, lastAt: now, lastBy: user.display_name };
+    await pool.query("INSERT INTO npi_records(collection,id,data) VALUES('_stamp',$1,$2::jsonb)", [id, JSON.stringify(doc)]);
+    return send(res, 200, { id });
+  });
+}
+async function stampPage(req, res, url) {
+  const name = await companyName();
+  let id = "";
+  try { id = decodeURIComponent(url.pathname.slice(3)); } catch { id = ""; }
+  if (!/^[a-z0-9]{10}$/.test(id) || !pubAllow(req, 240)) return notFoundPage(res, name, "المستند غير موجود في النظام");
+  const { rows } = await pool.query("SELECT data FROM npi_records WHERE collection='_stamp' AND id=$1", [id]);
+  if (!rows[0]) return notFoundPage(res, name, "المستند غير موجود في النظام");
+  const d = rows[0].data;
+  const newer = await pool.query("SELECT id, data->>'at' AS at FROM npi_records WHERE collection='_stamp' AND data->>'ref'=$1 AND data->>'kind'=$2 AND data->>'at'>$3 ORDER BY data->>'at' DESC LIMIT 1", [d.ref || "", d.kind || "", d.at || ""]);
+  const serial = "NPI-" + id.toUpperCase().replace(/(.{5})(?=.)/g, "$1-");
+  sendPage(res, 200, d.view.title, `${pageHead(name)}<div class="card"><span class="badge ok">✓ مستند صادر من النظام</span><h1 style="margin-top:10px">${h(d.view.title)}</h1><p class="muted">الرقم التسلسلي ${h(serial)} • صدر في ${h(pubTime(d.at))} بواسطة ${h(d.byName || "")}${Number(d.prints) > 1 ? ` • أُعيد إصداره ${Number(d.prints) - 1} مرة، آخرها ${h(pubTime(d.lastAt))}` : ""}</p>
+${newer.rows[0] ? `<p class="warn">صدرت نسخة أحدث من هذا المستند في ${h(pubTime(newer.rows[0].at))}، وقد تكون الاعتمادات تغيّرت بعد هذه النسخة. <a href="/v/${h(newer.rows[0].id)}">عرض الأحدث</a></p>` : ""}
+${viewHtml(d.view)}</div><p class="muted">تعرض هذه الصفحة بيانات المستند كما كانت وقت إصداره. طابق الرقم التسلسلي مع المطبوع على المستند.</p>`);
+}
+const DECISION = { accept: ["accepted", "قبول", "ok"], reject: ["rejected", "عدم قبول", "no"], review: ["review", "طلب مراجعة", "wait"] };
+const decisionOf = status => Object.values(DECISION).find(x => x[0] === status);
+async function clientPage(req, res, url) {
+  const name = await companyName();
+  let id = "";
+  try { id = decodeURIComponent(url.pathname.slice(3)); } catch { id = ""; }
+  if (!/^[a-f0-9]{32}$/.test(id) || !pubAllow(req, req.method === "POST" ? 30 : 240)) return notFoundPage(res, name, "الرابط غير صالح");
+  let note = "";
+  if (req.method === "POST") {
+    checkOrigin(req);
+    const raw = (await readRaw(req, 16 * 1024)).toString("utf8");
+    const form = new URLSearchParams(raw);
+    const choice = DECISION[form.get("decision")];
+    const who = cut(form.get("name"), 120).trim();
+    const text = cut(form.get("note"), 1000).trim();
+    if (!choice) note = "اختر أحد الخيارات الثلاثة.";
+    else if (who.length < 3) note = "اكتب اسمك الكامل قبل الإرسال.";
+    else if (choice[0] !== "accepted" && text.length < 3) note = "اكتب سبب عدم القبول أو المطلوب مراجعته.";
+    else {
+      await serialized(async () => {
+        const cur = await pool.query("SELECT data FROM npi_records WHERE collection='approvals' AND id=$1", [id]);
+        const d = cur.rows[0]?.data;
+        if (!d || d.status !== "pending") { note = d ? "سبق تسجيل الرد على هذا الطلب." : ""; return; }
+        const next = { ...d, status: choice[0], decision: { status: choice[0], name: who, note: text, at: new Date().toISOString() } };
+        await pool.query("UPDATE npi_records SET data=$2::jsonb,updated_at=now() WHERE collection='approvals' AND id=$1", [id, JSON.stringify(next)]);
+        await appendAudit({ id: "client", display_name: `العميل: ${who}` }, "update", "approvals", id, { title: `${choice[1]} — ${d.view?.title || ""}` });
+      });
+    }
+  }
+  const { rows } = await pool.query("SELECT data FROM npi_records WHERE collection='approvals' AND id=$1", [id]);
+  const d = rows[0]?.data;
+  if (!d || !d.view || d.status === "cancelled") return notFoundPage(res, name, d ? "أُلغي هذا الطلب" : "الرابط غير صالح");
+  const dec = d.decision && decisionOf(d.decision.status);
+  const view = { ...d.view, trail: [...(d.view.trail || []), ...(dec ? [{ w: `رد العميل: ${dec[1]}`, n: d.decision.name, at: d.decision.at, s: dec[2] === "wait" ? "review" : dec[2] }] : [{ w: "رد العميل", n: "", at: "", s: "wait" }])] };
+  const link = `${publicBase(req)}/c/${id}`;
+  sendPage(res, 200, d.view.title, `${pageHead(name)}<div class="card">${dec ? `<span class="badge ${dec[2]}">رد العميل: ${h(dec[1])}</span>` : `<span class="badge wait">بانتظار ردّكم</span>`}<h1 style="margin-top:10px">${h(d.view.title)}</h1>${d.view.ask ? `<p>${h(d.view.ask)}</p>` : ""}
+${note ? `<p class="warn">${h(note)}</p>` : ""}
+${viewHtml(cleanView(view))}
+${dec ? `<h2>الرد المسجل</h2><dl><dt>القرار</dt><dd>${h(dec[1])}</dd><dt>الاسم</dt><dd>${h(d.decision.name)}</dd><dt>التاريخ والوقت</dt><dd>${h(pubTime(d.decision.at))}</dd>${d.decision.note ? `<dt>الملاحظات</dt><dd>${h(d.decision.note)}</dd>` : ""}</dl><div class="qr">${qrSvg(link)}<p class="muted">امسح الرمز للرجوع إلى هذه الصفحة والتحقق من الرد وتسلسل الاعتمادات في أي وقت.</p></div>`
+    : `<form method="post" action="/c/${h(id)}"><label for="n">الاسم الكامل لصاحب الرد</label><input id="n" type="text" name="name" maxlength="120" required><label for="t">ملاحظات (مطلوبة عند عدم القبول أو طلب المراجعة)</label><textarea id="t" name="note" maxlength="1000"></textarea><div class="btns"><button class="ok" name="decision" value="accept">قبول</button><button class="rev" name="decision" value="review">طلب مراجعة</button><button class="no" name="decision" value="reject">عدم قبول</button></div></form>`}</div>
+<p class="muted">هذا الرابط خاص بكم؛ من يملكه يستطيع تسجيل الرد باسمكم، فلا تشاركوه مع غير المعنيين.</p>`);
+}
 async function handleApi(req, res, url) {
   if (req.method === "GET" && url.pathname === "/api/session") {
     const user = await readUserBySession(req);
@@ -1073,6 +1311,7 @@ async function handleApi(req, res, url) {
   }
   if (req.method === "POST" && url.pathname === "/api/ai/chat") return aiRelay(req, res, user);
   if (req.method === "POST" && url.pathname === "/api/files") return uploadFile(req, res, user);
+  if (req.method === "POST" && url.pathname === "/api/stamps") return saveStamp(req, res, user);
   if (req.method === "GET" && url.pathname === "/api/data") return send(res, 200, await getVisibleData(user));
   if (url.pathname.startsWith("/api/data/")) {
     checkOrigin(req);
@@ -1099,6 +1338,13 @@ async function handleApi(req, res, url) {
         );
         await appendAudit(user, existing ? "update" : "create", col, id, saved);
         return send(res, 200, { ok: true, record: saved });
+      }
+      if (col === "approvals") {
+        // The client's answer is written only by the public page. Staff may open a request or cancel it, never record an answer.
+        record.view = cleanView(record.view);
+        if (existing?.decision) record.decision = existing.decision; else delete record.decision;
+        if (!["pending", "cancelled"].includes(record.status) || (existing?.decision && record.status === "pending")) record.status = existing?.status || "pending";
+        if (!existing) { record.by = user.id; record.at = new Date().toISOString(); }
       }
       let safe = cleanSecrets(record);
       if (!existing && !permsInfo.perms.has("see.money")) safe = col === "sales" ? redactMoney(safe) : fillHiddenPrices(col, safe, all);
@@ -1165,6 +1411,8 @@ const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, `http://${req.headers.host || "localhost"}`);
     if (url.pathname.startsWith("/api/")) await handleApi(req, res, url);
     else if ((req.method === "GET" || req.method === "HEAD") && url.pathname.startsWith("/_blob/")) await serveFile(req, res, url);
+    else if (req.method === "GET" && url.pathname.startsWith("/v/")) await stampPage(req, res, url);
+    else if ((req.method === "GET" || req.method === "POST") && url.pathname.startsWith("/c/")) await clientPage(req, res, url);
     else if (req.method === "GET" || req.method === "HEAD") serveStatic(req, res, url);
     else send(res, 405, { error: "الطريقة غير مسموحة" });
   } catch (error) {

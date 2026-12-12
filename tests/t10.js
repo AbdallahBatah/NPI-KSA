@@ -44,9 +44,9 @@ const FAKE=()=>{window.__npiFakeSample=Object.assign(async function(input,opts){
  // finance: collection + direct cost
  await pg.evaluate(()=>{window.__npiFreeze=true;const j=JSON.parse(localStorage.getItem('npi-local-v1'));j.claims.cAI={id:'cAI',code:'INV-2026-090',project:'pdemo4',label:'دفعة اختبار',invoiceNo:'INV-AI-90',date:'2026-11-05',amount:10000,vat:1500,total:11500,status:'issued',payments:[]};localStorage.setItem('npi-local-v1',JSON.stringify(j))});
  await as('finance');s=await ST();const cl=Object.values(s.claims).find(c=>c.status!=='paid');
- const fplan=[{tool:'add_direct_cost',args:{project:'NPI-2026-004',category:'equipment',amount:4200,desc:'رافعة شوكية'}}];if(cl)fplan.push({tool:'record_collection',args:{invoice:cl.invoiceNo||cl.code,amount:1000,ref:'TRF-AI-1'}});
+ const fplan=[{tool:'add_direct_cost',args:{project:'NPI-2026-004',item:'فوركلفت',amount:4200,desc:'رافعة شوكية'}}];if(cl)fplan.push({tool:'record_collection',args:{invoice:cl.invoiceNo||cl.code,amount:1000,ref:'TRF-AI-1'}});
  r=await run(fplan);s=await ST();ok(r.done===fplan.length&&!r.bad.length,'finance AI writes '+r.out.join(' / ').slice(0,300));
- ok(Object.values(s.costs).some(c=>c.amount===4200&&c.cat==='equipment'),'finance direct cost saved');ok(s.claims.cAI.status==='partial'&&s.claims.cAI.payments.length===1,'finance AI collection → '+s.claims.cAI.status);
+ ok(Object.values(s.costs).some(c=>c.amount===4200&&c.cat==='equipment'&&/^EXP-/.test(c.code||'')&&c.resId&&/^\d{4}$/.test(c.lineCode||'')),'finance expense voucher saved on a budget line, with a number');ok(s.claims.cAI.status==='partial'&&s.claims.cAI.payments.length===1,'finance AI collection → '+s.claims.cAI.status);
  r=await run([{tool:'record_collection',args:{invoice:'INV-AI-90',amount:999999}}]);ok(r.out[0].startsWith('ERR'),'over-collection refused: '+r.out[0].slice(0,60));
  // tech: limited tool set
  await as('tech');const tl=await pg.evaluate(async()=>{await (window.__npiFakeSample)([{role:'user',content:'x'}],{tools:[]});return 1});
