@@ -125,8 +125,8 @@ const PNG=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42
  await as('finance','reports');await click('[data-act="rtab"][data-k="expenses"]');await pg.selectOption('#flt-reports-xcode',ex.lineCode);await pg.waitForTimeout(400);ok(await pg.locator('#repExpenses tbody tr').count()===1,'D the report filters the movements by line number');
  {const [dl]=await Promise.all([pg.waitForEvent('download',{timeout:20000}),pg.locator('[data-act="exp"][data-k="repExpenses"]').click()]);ok(dl.suggestedFilename().endsWith('.xlsx'),'D the expense report downloads as Excel: '+dl.suggestedFilename())}
  // issue date
- await as('eng1','project-'+D);await tab('materials');await click('[data-act="newMreq"]');await pg.fill(`#sheet [data-k="q.${nl.id}"]`,'2');await pg.fill('#sheet [data-k="date"]',iso(3));await btn('إرسال لمدير المشاريع');s=await ST();const mr=Object.values(s.mreqs).find(m=>(m.lines||[]).some(l=>l.resId===nl.id));
- await as('pgm','project-'+D);await tab('materials');await click(`[data-act="reviewMreq"][data-id="${mr.id}"]`);await btn('اعتماد');
+ await as('eng1','project-'+D);await tab('materials');await click('[data-act="newMreq"]');await pg.fill(`#sheet [data-k="q.${nl.id}"]`,'2');await pg.fill('#sheet [data-k="date"]',iso(3));await btn('إرسال للاعتماد');s=await ST();const mr=Object.values(s.mreqs).find(m=>(m.lines||[]).some(l=>l.resId===nl.id));
+ await as('gm','project-'+D);await tab('materials');await click(`[data-act="reviewMreq"][data-id="${mr.id}"]`);await btn('اعتماد');
  await as('store','home');r=await put('moves','buyd',{itemId:'idcc',qty:10,from:'SUP',to:'MAIN',kind:'grn',ref:'GRN-T',cost:4500,at:now()});
  r=await put('issues','isbad1',{code:'IS-X1',mreq:mr.id,project:D,date:iso(-3),lines:[{itemId:'idcc',resId:nl.id,qty:1}],status:'sent',by:who.store.id,at:now()});ok(r[0]===409&&r[1].includes('تاريخ الصرف'),'D a future issue date is refused by the server');
  r=await put('issues','isbad2',{code:'IS-X2',mreq:mr.id,project:D,date:iso(9),lines:[{itemId:'idcc',resId:nl.id,qty:1}],status:'sent',by:who.store.id,at:now()});ok(r[0]===409&&r[1].includes('لا يسبق'),'D an issue dated before its request is refused');

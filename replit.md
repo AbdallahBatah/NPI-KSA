@@ -271,3 +271,36 @@ and browser executable assumptions before they can run on Replit.
   tasks are remembered per user in `localStorage` (`npi-seen-<user id>`), so the state is per device.
 - Documents shown automatically after an action (`autoDoc`) are skipped under browser automation unless
   `window.__npiAutoDoc` is set; the tests opt in where they check it.
+
+## Contract groups, supplier payables, statistics (12 December 2026, second batch)
+
+- **No schema change.** Everything below is stored in existing collections. One server rule was added:
+  only the approvers of the `mreq` step may approve or refuse a waiting material request.
+- **Material requests are approved by the general manager.** The default approver of the `mreq` step is
+  `gm`; a matrix saved before this date is read as `gm` until the matrix is saved again (flag `mreqGm`).
+  The record still uses `status:"pgm"` for "waiting for approval" (kept for old data); labels come from
+  `stepWho('mreq')`. The projects manager can raise a request from the project page.
+- **Supplier payables by purchase order.** A purchase request carries `terms`
+  `{adv, mode: "receipt"|"days"|"inst", days, inst:[{pct,date}]}` (advance %, the rest after receipt,
+  after N days of each receipt, or in dated instalments). `poPay(order)` builds the schedule: advance due
+  on the order date, receipts from `grns`, payments from executed `spay` records linked by `poId`
+  (oldest dues are settled first). Orders saved before terms existed are treated as "after receipt" and
+  are never reported late. Finance tab «ذمم الموردين وأوامر الشراء» lists every order (value, received,
+  paid, remaining, due now, overdue, next due date) with filters, export and a per-order statement.
+  A payment request on an order cannot exceed what is left on it. Late dues appear as finance tasks.
+- **Statistics dashboard.** Reports tab «لوحة الإحصاءات» for the general manager, finance and the
+  projects manager (same permission as the other reports): twelve figures, value earned against contract
+  value per project (click a project for its figures), collections against payments for the last six
+  months, actual cost by category, most issued materials and a count of every recorded action.
+  Charts are plain HTML/CSS; the two series colours were checked for colour-blind separation.
+- **One contract for several projects.** Projects that share a contract carry `gid`, `gname`, `gno`
+  (`G-YYYY-NNN`). Each keeps its own study, budget, quotation, plan, progress, claims and PDFs.
+  The combined quotation (`DOCS.groupQuote`) goes to the client once every budget is approved; the
+  client's acceptance moves all projects to the general manager with one contract text; one approval
+  gives them the same contract number. The contract PDF lists the projects and the total; the client
+  approval link is one per contract (`approvals.ref = "g:<gid>:<contract no>"`). Finance registers the
+  client once: every waiting project is registered with its own cost centre, and the advance is one
+  receipt split into a paid claim per project (same for an advance waiver). Later milestones are
+  computed on each project's own value and fall due by its own progress. A project added after the
+  contract is approved (`annex:true`) goes through its own budget and quotation and is approved as
+  `<contract no>-M<n>`; it has its own advance. The client sheet shows client → contract → projects.
