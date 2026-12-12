@@ -828,7 +828,17 @@ function canWriteCollection(col, record, user, perms, base, existing, all) {
         && (record.lines || []).every(line => Number(line.received || 0) <= Number(line.qty || 0));
     }
     if (base === "store") return !!existing && ["approved", "partial"].includes(existing.status) && ["partial", "issued"].includes(record.status);
-    return base === "pgm" || base === "gm";
+    if (base !== "pgm" && base !== "gm") return false;
+    // Approving or refusing a waiting request belongs to the approvers of the "mreq" step: the general manager,
+    // unless the approvals matrix was saved after 12 December 2026 with other roles for that step.
+    const waiting = existing ? existing.status === "pgm" : false;
+    if (waiting && record.status !== "pgm" && record.status !== "cancelled") {
+      const matrix = all.meta?.matrix || {};
+      const steps = matrix.mreqGm && Array.isArray(matrix.steps?.mreq) && matrix.steps.mreq.length ? matrix.steps.mreq : ["gm"];
+      return steps.includes(base) || steps.includes(user.role);
+    }
+    if (!existing && record.status !== "pgm") return false; // a new request always waits for approval
+    return true;
   }
   if (col === "issues") {
     if (base === "store") return !existing && record.status === "sent";

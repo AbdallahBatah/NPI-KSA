@@ -98,7 +98,7 @@ let fails=0,n=0;const ok=(c,m)=>{n++;console.log(c?'PASS':'FAIL',TAG,m);if(!c)fa
  const idx=rows.findIndex(r=>/ألواح|الواح/.test(r));const inp=pg.locator('#sheet input[data-k^="q."]');
  const remTxt=rows[idx];console.log('   row',remTxt);
  await inp.nth(idx).fill('500');await btn('إرسال');s=await ST();const mr=Object.values(s.mreqs).filter(m=>m.project===p4).sort((a,b)=>b.at.localeCompare(a.at))[0];ok(mr&&mr.status==='pgm','D material request sent '+mr?.code);
- await as('pgm','home');await click(`[data-act="reviewMreq"][data-id="${mr.id}"]`);await btn('اعتماد');
+ await as('gm','home');await click(`[data-act="reviewMreq"][data-id="${mr.id}"]`);await btn('اعتماد');
  await as('store','home');await click(`[data-act="fulfillMreq"][data-id="${mr.id}"]`);
  const fr=await pg.locator('#sheet tbody tr').first().innerText();console.log('   fulfil row',fr.replace(/\s+/g,' '));
  const buy=pg.locator('#sheet input[data-k^="buy."]');ok(await buy.count()===1,'D shortage offered for purchase');

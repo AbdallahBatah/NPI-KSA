@@ -35,8 +35,8 @@ const seed=JSON.parse(fs.readFileSync(require('path').join(__dirname,'..','seed'
  await inp.nth(2).fill('');await sheetBtn('حفظ');await err();
  await click('[data-act="logLabor"]');await sheetBtn('حفظ');await err();
  await click('[data-act="newMreq"]');await pg.locator('#sheet input[data-k^="q."]').nth(1).fill('1');await sheetBtn('إرسال');await err();
- // PGM approve mreqs
- await as('pgm','home');await shot('07-pgm-home');
+ // the general manager approves material requests
+ await as('gm','home');await shot('07-gm-home');
  while(await pg.locator('[data-act="reviewMreq"]').count()){await pg.locator('[data-act="reviewMreq"]').first().click();await pg.waitForTimeout(150);await sheetBtn('اعتماد');}
  // PR chain
  await as('fin','purchasing');await shot('08-fin-purch');await click('[data-act="reviewPR"]');await sheetBtn('موافقة');await err();

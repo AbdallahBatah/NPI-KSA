@@ -137,8 +137,8 @@ let fails=0,n=0;const ok=(c,m)=>{n++;console.log(c?'PASS':'FAIL',TAG,m);if(!c)fa
  await go('eng1',id);await click('[data-act="newMreq"]');const mi=pg.locator('#sheet input[data-k^="q."]');ok(await mi.count()>3,' 15 mreq lists budget materials');
  await mi.nth(0).fill('50');await mi.nth(1).fill('1');await btn('إرسال');s=await ST();const mr=Object.values(s.mreqs).find(m=>m.project===id);ok(mr&&mr.status==='pgm',' 15 material request sent to PGM');
  // 15) PGM approves mreq + overrun → GM approves overrun
- await as('pgm','home');ok(await has('[data-act="reviewMreq"]'),' 15 PGM inbox has mreq');
- await go('pgm',id,'materials');await click(`[data-act="reviewMreq"][data-id="${mr.id}"]`);await btn('اعتماد');s=await ST();ok(s.mreqs[mr.id].status==='approved',' 15 mreq approved');
+ await as('gm','home');ok(await has('[data-act="reviewMreq"]'),' 15 PGM inbox has mreq');
+ await go('gm',id,'materials');await click(`[data-act="reviewMreq"][data-id="${mr.id}"]`);await btn('اعتماد');s=await ST();ok(s.mreqs[mr.id].status==='approved',' 15 mreq approved');
  await as('pgm','home');if(await has('[data-act="reviewOverrun"]')){await click('[data-act="reviewOverrun"]');await btn('موافقة');await as('gm','home');await click('[data-act="reviewOverrun"]');await btn('اعتماد');s=await ST();ok(Object.values(s.overruns).some(o=>o.project===id&&o.status==='approved'),' 15 overrun approved PGM→GM')}else ok(false,' 15 PGM no overrun task');
  // 16) store issues what's in stock; creates PR for shortage
  await as('store','home');ok(await has(`[data-act="fulfillMreq"][data-id="${mr.id}"]`),' 16 store inbox has the request');

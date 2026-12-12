@@ -57,7 +57,7 @@ const boqD=Object.fromEntries(seed.projects[D].budget.boq.map(b=>[b.code,b.id]))
 
   // ---------- 7) issue: never beyond the request, never twice ----------
   s=await ST();const mr=Object.values(s.mreqs).find(m=>m.code==='MR-2026-002');
-  await as('pgm','project-'+D);await tab('materials');await click(`[data-act="reviewMreq"][data-id="${mr.id}"]`);await btn('اعتماد');
+  await as('gm','project-'+D);await tab('materials');await click(`[data-act="reviewMreq"][data-id="${mr.id}"]`);await btn('اعتماد');
   await as('store','home');await click(`[data-act="fulfillMreq"][data-id="${mr.id}"]`);
   await pg.fill('#sheet [data-k="q.0"]','2600');await btn('تنفيذ');e=await shErr();
   ok(await sheetOpen()&&e.includes('لا يمكن صرف أكثر من الكمية المطلوبة'),`${tag} 7 issuing more than requested is refused: ${e.slice(0,80)}`);

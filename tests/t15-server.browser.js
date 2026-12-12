@@ -72,17 +72,17 @@ const PNG=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42
  s=await ST();ok(s.projects[Q].stage==='execution'&&s.projects[Q].setup.advanceReceived===true,'A recording the advance starts execution');
  // ---- A2. the material request carries the date chosen by the user (never a future one)
  const past=new Date(Date.now()-10*864e5).toISOString().slice(0,10);
- await as('eng2','project-'+Q);await tab('materials');await click('[data-act="newMreq"]');await pg.fill('#sheet [data-k="date"]',past);await pg.locator('#sheet input[data-k^="q."]').first().fill('5');await btn('إرسال لمدير المشاريع');
+ await as('eng2','project-'+Q);await tab('materials');await click('[data-act="newMreq"]');await pg.fill('#sheet [data-k="date"]',past);await pg.locator('#sheet input[data-k^="q."]').first().fill('5');await btn('إرسال للاعتماد');
  s=await ST();const dated=Object.values(s.mreqs).find(m=>m.project===Q&&m.date===past);ok(!!dated&&dated.lines.length===1&&dated.at.slice(0,10)!==past,'A2 request saved on the server with the chosen date '+past);
  const mrq=(id,date)=>({code:'MR-D-'+id,project:Q,date,lines:dated.lines,status:'pgm',by:who.eng2.id,at:now()});
  r=await put('mreqs','mrd1',mrq('1','2099-01-01'));ok(r[0]===409&&r[1].includes('تاريخ طلب المواد'),'A2 server refuses a future request date: '+r[1]);
  r=await put('mreqs','mrd2',mrq('2','10/12/2026'));ok(r[0]===409,'A2 server refuses a malformed date ('+r[0]+')');
- await as('pgm','project-'+Q);await tab('materials');await click(`[data-act="reviewMreq"][data-id="${dated.id}"]`);const past2=new Date(Date.now()-15*864e5).toISOString().slice(0,10);await pg.fill('#sheet [data-k="date"]',past2);await btn('رفض');
+ await as('gm','project-'+Q);await tab('materials');await click(`[data-act="reviewMreq"][data-id="${dated.id}"]`);const past2=new Date(Date.now()-15*864e5).toISOString().slice(0,10);await pg.fill('#sheet [data-k="date"]',past2);await btn('رفض');
  s=await ST();ok(s.mreqs[dated.id].date===past2&&s.mreqs[dated.id].status==='rejected','A2 the projects manager can correct the date ('+s.mreqs[dated.id].date+')');
 
  // ---- B. issue rules on the server (direct API calls as the store keeper)
  s=await ST();const mr=Object.values(s.mreqs).find(m=>m.code==='MR-2026-002');const L0=mr.lines[0]; // cables 6mm, 2,500 requested
- await as('pgm','project-'+D);await tab('materials');await click(`[data-act="reviewMreq"][data-id="${mr.id}"]`);await btn('اعتماد');
+ await as('gm','project-'+D);await tab('materials');await click(`[data-act="reviewMreq"][data-id="${mr.id}"]`);await btn('اعتماد');
  await as('store','home');
  const issue=(id,qty,extra={})=>({code:'IS-T-'+id,mreq:mr.id,project:D,lines:[{itemId:L0.itemId,resId:L0.resId,qty}],status:'sent',by:who.store.id,at:now(),...extra});
  r=await put('issues','isA',issue('A',2600));ok(r[0]===409&&r[1].includes('أكثر من الكمية المطلوبة'),'B server refuses an issue larger than the request: '+r[1].slice(0,70));
