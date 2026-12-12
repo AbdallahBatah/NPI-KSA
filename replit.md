@@ -304,3 +304,27 @@ and browser executable assumptions before they can run on Replit.
   computed on each project's own value and fall due by its own progress. A project added after the
   contract is approved (`annex:true`) goes through its own budget and quotation and is approved as
   `<contract no>-M<n>`; it has its own advance. The client sheet shows client → contract → projects.
+
+## E-mail notifications through Resend (12 December 2026)
+
+- **Secrets / environment** (never in code, never sent to the browser):
+  `RESEND_API_KEY` turns the feature on (restart or republish after adding it);
+  `MAIL_FROM` sender, e.g. `NPI <notifications@verified-domain>` (default `NPI <onboarding@resend.dev>`,
+  Resend's trial sender, which only delivers to the address of the Resend account itself);
+  `MAIL_TEST_TO` optional trial address: every message is delivered there and the real recipient is named
+  in the subject; `APP_URL` optional address used in links (default: the address the request came through);
+  `RESEND_API_URL` is for tests only.
+- **What is sent.** When an action creates a task for another user, that user is e-mailed. The browser of
+  whoever acted computes the other users' task lists before and after the action with the same rules as
+  «مهام بانتظارك» (`allTasks`, run as each user) and reports the new entries to `POST /api/notify`.
+  The server sends: only to active users of this system, at the address stored in their account
+  (`team.email`), never to the sender, once per task (internal collection `_mail`, 10 minutes), at most 40
+  messages an hour per mailbox. Text is escaped; links only open pages of this application.
+  The client's answer on an approval link (`POST /c/<id>`) is e-mailed by the server to whoever sent the link.
+- **Limits to know.** The message text comes from the signed-in user's browser, so a signed-in user could
+  word a notification to a colleague; recipients and addresses cannot be chosen. A message is lost if the
+  browser is closed within about a second of the action. Reminders for tasks that become late with time
+  (no action by anyone) are not sent.
+- **Administration → Users** shows whether e-mail is on, the sender, users without an address, the last
+  error returned by Resend, and a «رسالة تجريبية إلى بريدي» button (`POST /api/mail/test`, admin only).
+- `GET /api/mail/status` returns `{enabled}` to everyone signed in and the details to administrators.

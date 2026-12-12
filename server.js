@@ -1257,6 +1257,7 @@ async function clientPage(req, res, url) {
         const next = { ...d, status: choice[0], decision: { status: choice[0], name: who, note: text, at: new Date().toISOString() } };
         await pool.query("UPDATE npi_records SET data=$2::jsonb,updated_at=now() WHERE collection='approvals' AND id=$1", [id, JSON.stringify(next)]);
         await appendAudit({ id: "client", display_name: `العميل: ${who}` }, "update", "approvals", id, { title: `${choice[1]} — ${d.view?.title || ""}` });
+        mailClientAnswer(req, next, id, choice[1]).catch(error => console.error("[mail] client answer:", error.message));
       });
     }
   }
@@ -1272,6 +1273,151 @@ ${viewHtml(cleanView(view))}
 ${dec ? `<h2>الرد المسجل</h2><dl><dt>القرار</dt><dd>${h(dec[1])}</dd><dt>الاسم</dt><dd>${h(d.decision.name)}</dd><dt>التاريخ والوقت</dt><dd>${h(pubTime(d.decision.at))}</dd>${d.decision.note ? `<dt>الملاحظات</dt><dd>${h(d.decision.note)}</dd>` : ""}</dl><div class="qr">${qrSvg(link)}<p class="muted">امسح الرمز للرجوع إلى هذه الصفحة والتحقق من الرد وتسلسل الاعتمادات في أي وقت.</p></div>`
     : `<form method="post" action="/c/${h(id)}"><label for="n">الاسم الكامل لصاحب الرد</label><input id="n" type="text" name="name" maxlength="120" required><label for="t">ملاحظات (مطلوبة عند عدم القبول أو طلب المراجعة)</label><textarea id="t" name="note" maxlength="1000"></textarea><div class="btns"><button class="ok" name="decision" value="accept">قبول</button><button class="rev" name="decision" value="review">طلب مراجعة</button><button class="no" name="decision" value="reject">عدم قبول</button></div></form>`}</div>
 <p class="muted">هذا الرابط خاص بكم؛ من يملكه يستطيع تسجيل الرد باسمكم، فلا تشاركوه مع غير المعنيين.</p>`);
+}
+/* ---- e-mail notifications through Resend (https://resend.com). Off until RESEND_API_KEY is set as a secret.
+   MAIL_FROM     sender, e.g. "NPI <notifications@your-verified-domain>" (default: Resend's test sender, which only
+                 delivers to the address of the Resend account itself)
+   MAIL_TEST_TO  optional: every message is delivered to this address instead of the real recipient, who is named
+                 in the subject (for trials before the sending domain is verified)
+   APP_URL       optional: address used in the links of the messages (default: the address the request came through) */
+const MAIL_KEY = process.env.RESEND_API_KEY || "";
+const MAIL_URL = process.env.RESEND_API_URL || "https://api.resend.com/emails";
+const MAIL_FROM = (process.env.MAIL_FROM || "NPI <onboarding@resend.dev>").trim();
+const MAIL_TEST_TO = (process.env.MAIL_TEST_TO || "").trim();
+const MAIL_APP_URL = (process.env.APP_URL || "").trim().replace(/\/+$/, "");
+const MAIL_DEDUPE_MS = 10 * 60 * 1000; // two browsers reporting the same new task send one message
+const mailState = { sent: 0, failed: 0, lastError: "", lastErrorAt: "", lastOkAt: "" };
+const emailOK = v => typeof v === "string" && v.length <= 200 && /^[^\s@<>"',;:\\]+@[^\s@<>"',;:\\]+\.[a-z]{2,}$/i.test(v);
+const mailHits = new Map();
+function mailAllow(key, max, windowMs) {
+  const now = Date.now();
+  const list = (mailHits.get(key) || []).filter(t => now - t < windowMs);
+  if (list.length >= max) { mailHits.set(key, list); return false; }
+  list.push(now); mailHits.set(key, list);
+  if (mailHits.size > 5000) for (const [k, v] of mailHits) if (!v.some(t => now - t < 24 * 3600 * 1000)) mailHits.delete(k);
+  return true;
+}
+async function sendMail({ to, subject, html, text, idem }) {
+  if (!MAIL_KEY) return { ok: false, error: "البريد غير مفعّل على الخادم" };
+  if (!emailOK(to)) return { ok: false, error: "عنوان البريد غير صالح" };
+  const real = to;
+  if (MAIL_TEST_TO && emailOK(MAIL_TEST_TO)) { to = MAIL_TEST_TO; subject = `[إلى: ${real}] ${subject}`; }
+  // at most 40 messages an hour to one mailbox: a fault in a browser must not flood anyone
+  if (!mailAllow("to:" + to.toLowerCase(), 40, 3600 * 1000)) return { ok: false, error: "تجاوز حد الرسائل لهذا البريد مؤقتاً" };
+  try {
+    const r = await fetch(MAIL_URL, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${MAIL_KEY}`, ...(idem ? { "idempotency-key": idem } : {}) },
+      body: JSON.stringify({ from: MAIL_FROM, to: [to], subject: cut(subject, 200).replace(/\s+/g, " ").trim(), html, text }),
+      signal: AbortSignal.timeout(15000),
+    });
+    let data = {};
+    try { data = await r.json(); } catch { data = {}; }
+    if (!r.ok) {
+      const msg = cut(data?.message || data?.error?.message || data?.name || `HTTP ${r.status}`, 300);
+      Object.assign(mailState, { failed: mailState.failed + 1, lastError: msg, lastErrorAt: new Date().toISOString() });
+      console.error(`[mail] Resend ${r.status}: ${msg}`);
+      return { ok: false, status: r.status, error: msg };
+    }
+    mailState.sent++; mailState.lastOkAt = new Date().toISOString();
+    return { ok: true, id: data?.id || "" };
+  } catch (error) {
+    Object.assign(mailState, { failed: mailState.failed + 1, lastError: cut(error.message, 300), lastErrorAt: new Date().toISOString() });
+    console.error("[mail] request failed:", error.message);
+    return { ok: false, error: "تعذّر الاتصال بخدمة البريد" };
+  }
+}
+const mailBase = req => MAIL_APP_URL || publicBase(req);
+const mailLink = (base, go) => `${base}/#${/^[a-zA-Z0-9_-]{1,80}$/.test(String(go || "")) ? go : "home"}`;
+function mailHtml({ company, name, intro, items, by, base }) {
+  const rows = items.map(it => `<tr><td style="padding:14px 16px;border-bottom:1px solid #e6eaf0">
+${it.pj ? `<div style="font-size:12px;color:#5d6b7e;margin-bottom:3px">${h(it.pj)}</div>` : ""}<div style="font-size:15px;font-weight:700;color:#0e1726">${h(it.title)}</div>
+${it.sub ? `<div style="font-size:13px;color:#42526b;margin-top:3px">${h(it.sub)}</div>` : ""}
+<div style="margin-top:10px"><a href="${h(it.link)}" style="display:inline-block;background:#f47230;color:#ffffff;text-decoration:none;font-size:13px;font-weight:700;padding:8px 16px;border-radius:8px">فتح في النظام</a></div></td></tr>`).join("");
+  return `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
+<body style="margin:0;background:#f3f5f9;font-family:Tahoma,Arial,sans-serif;direction:rtl;text-align:right">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f3f5f9"><tr><td align="center" style="padding:24px 12px">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;background:#ffffff;border:1px solid #e6eaf0;border-radius:12px;overflow:hidden;direction:rtl;text-align:right">
+<tr><td style="background:#0e1726;color:#ffffff;padding:16px;font-size:15px;font-weight:700">${h(company)}<span style="font-weight:400;color:#aeb9c9;font-size:12px"> — نظام إدارة المشاريع</span></td></tr>
+<tr><td style="padding:18px 16px 6px;font-size:14px;color:#0e1726">${name ? `مرحباً ${h(name)}،<br>` : ""}${h(intro)}</td></tr>
+${rows}
+<tr><td style="padding:14px 16px;font-size:12px;color:#7a8799">${by ? `الإجراء من: ${h(by)} • ` : ""}${h(pubTime(new Date().toISOString()))}<br>رسالة آلية من النظام، لا يُرد عليها. <a href="${h(base)}/#home" style="color:#257de0">فتح قائمة مهامي</a></td></tr>
+</table></td></tr></table></body></html>`;
+}
+const mailText = ({ name, intro, items, by, base }) => `${name ? `مرحباً ${name}،\n` : ""}${intro}\n\n${items.map(it => `• ${it.pj ? it.pj + " — " : ""}${it.title}${it.sub ? "\n  " + it.sub : ""}\n  ${it.link}`).join("\n\n")}\n\n${by ? `الإجراء من: ${by}\n` : ""}${base}/#home`;
+async function teamMailbox(ids) {
+  const list = [...new Set(ids)].filter(cleanId).slice(0, 200);
+  if (!list.length) return new Map();
+  const { rows } = await pool.query("SELECT r.id,r.data FROM npi_records r JOIN npi_users u ON u.id=r.id WHERE r.collection='team' AND r.id=ANY($1) AND u.active", [list]);
+  return new Map(rows.filter(r => r.data?.active !== false && emailOK(String(r.data?.email || "").trim())).map(r => [r.id, { email: String(r.data.email).trim(), name: cut(r.data.name, 80) }]));
+}
+/* The browser of whoever acted reports the tasks that appeared for other users because of the action (the same
+   list each of them sees under «مهام بانتظارك»). The server decides who is written to: only active users of this
+   system, at the address stored in their account, never the sender, once per task. */
+async function notify(req, res, user) {
+  checkOrigin(req);
+  const body = await readBody(req, 256 * 1024);
+  if (!MAIL_KEY) return send(res, 200, { enabled: false, sent: 0 });
+  if (!mailAllow("by:" + user.id, 120, 10 * 60 * 1000)) return send(res, 429, { error: "تجاوزت حد الإشعارات مؤقتاً" });
+  const items = (Array.isArray(body.items) ? body.items : []).slice(0, 80)
+    .map(x => ({ to: String(x?.to || ""), key: cut(x?.key, 400), pj: cut(x?.pj, 160).trim(), title: cut(x?.title, 240).trim(), sub: cut(x?.sub, 300).trim(), go: String(x?.go || "") }))
+    .filter(x => cleanId(x.to) && x.to !== user.id && x.key && x.title);
+  const boxes = await teamMailbox(items.map(x => x.to));
+  const base = mailBase(req);
+  const company = await companyName();
+  const fresh = new Map();
+  await serialized(async () => {
+    const now = Date.now();
+    for (const it of items) {
+      if (!boxes.has(it.to)) continue;
+      const id = crypto.createHash("sha256").update(`${it.to}\n${it.key}`).digest("hex").slice(0, 40);
+      const found = await pool.query("SELECT data FROM npi_records WHERE collection='_mail' AND id=$1", [id]);
+      if (found.rows[0] && now - Date.parse(found.rows[0].data?.at || 0) < MAIL_DEDUPE_MS) continue;
+      await pool.query("INSERT INTO npi_records(collection,id,data) VALUES('_mail',$1,$2::jsonb) ON CONFLICT (collection,id) DO UPDATE SET data=EXCLUDED.data,updated_at=now()", [id, JSON.stringify({ to: it.to, title: it.title, by: user.id, at: new Date(now).toISOString() })]);
+      if (!fresh.has(it.to)) fresh.set(it.to, []);
+      if (fresh.get(it.to).length < 15) fresh.get(it.to).push({ ...it, link: mailLink(base, it.go), id });
+    }
+    if (Math.random() < 0.02) await pool.query("DELETE FROM npi_records WHERE collection='_mail' AND updated_at < now() - interval '30 days'");
+  });
+  let sent = 0;
+  await Promise.all([...fresh].map(async ([to, list]) => {
+    const box = boxes.get(to);
+    const subject = list.length === 1 ? `${list[0].title}${list[0].pj ? " — " + list[0].pj : ""}` : `${list.length} مهام جديدة بانتظارك`;
+    const ctx = { company, name: box.name, intro: list.length === 1 ? "مهمة جديدة بانتظارك:" : "مهام جديدة بانتظارك:", items: list, by: user.display_name || user.username, base };
+    const r = await sendMail({ to: box.email, subject: `${company}: ${subject}`, html: mailHtml(ctx), text: mailText(ctx), idem: `task-${list[0].id}-${Math.floor(Date.now() / MAIL_DEDUPE_MS)}` });
+    if (r.ok) sent++;
+  }));
+  return send(res, 200, { enabled: true, sent });
+}
+async function mailStatus(res, user) {
+  const { perms } = await permissionsFor(user);
+  const out = { enabled: !!MAIL_KEY };
+  if (perms.has("admin.users")) Object.assign(out, { from: MAIL_FROM, testTo: MAIL_TEST_TO, trial: /@resend\.dev>?$/i.test(MAIL_FROM), sent: mailState.sent, failed: mailState.failed, lastError: mailState.lastError, lastErrorAt: mailState.lastErrorAt, lastOkAt: mailState.lastOkAt });
+  return send(res, 200, out);
+}
+async function mailTest(req, res, user) {
+  checkOrigin(req);
+  const { perms } = await permissionsFor(user);
+  if (!perms.has("admin.users")) fail(403, "لا تملك صلاحية إعدادات البريد");
+  if (!MAIL_KEY) return send(res, 200, { ok: false, error: "البريد غير مفعّل: أضف RESEND_API_KEY في أسرار الخادم ثم أعد النشر" });
+  if (!mailAllow("test:" + user.id, 10, 10 * 60 * 1000)) return send(res, 429, { error: "انتظر قليلاً قبل إعادة التجربة" });
+  const box = (await teamMailbox([user.id])).get(user.id);
+  if (!box) return send(res, 200, { ok: false, error: "أضف بريدك الإلكتروني في حسابك أولاً" });
+  const base = mailBase(req);
+  const ctx = { company: await companyName(), name: box.name, intro: "رسالة تجريبية للتأكد من وصول إشعارات النظام إلى بريدك.", items: [{ pj: "", title: "إشعارات البريد تعمل", sub: "ستصلك رسالة عند كل مهمة جديدة بانتظارك في النظام.", link: `${base}/#home` }], by: "", base };
+  const r = await sendMail({ to: box.email, subject: `${ctx.company}: رسالة تجريبية`, html: mailHtml(ctx), text: mailText(ctx) });
+  return send(res, 200, { ok: r.ok, to: MAIL_TEST_TO || box.email, error: r.ok ? "" : r.error });
+}
+// the client answered an approval link: whoever sent the link is told (there is no browser of ours in that step)
+async function mailClientAnswer(req, approval, id, choiceLabel) {
+  if (!MAIL_KEY || !approval?.by) return;
+  const box = (await teamMailbox([approval.by])).get(approval.by);
+  if (!box) return;
+  const base = mailBase(req);
+  const dec = approval.decision || {};
+  const ctx = { company: await companyName(), name: box.name, intro: "وصل رد العميل على طلب الموافقة:", by: "", base,
+    items: [{ pj: "", title: `رد العميل: ${choiceLabel} — ${cut(approval.view?.title || approval.title, 200)}`, sub: `${dec.name || ""}${dec.note ? " • " + cut(dec.note, 200) : ""}`, link: mailLink(base, approval.project ? `project-${approval.project}` : "home") }] };
+  await sendMail({ to: box.email, subject: `${ctx.company}: رد العميل (${choiceLabel}) — ${cut(approval.view?.title || approval.title, 120)}`, html: mailHtml(ctx), text: mailText(ctx), idem: `client-${id}` });
 }
 async function handleApi(req, res, url) {
   if (req.method === "GET" && url.pathname === "/api/session") {
@@ -1322,6 +1468,9 @@ async function handleApi(req, res, url) {
   if (req.method === "POST" && url.pathname === "/api/ai/chat") return aiRelay(req, res, user);
   if (req.method === "POST" && url.pathname === "/api/files") return uploadFile(req, res, user);
   if (req.method === "POST" && url.pathname === "/api/stamps") return saveStamp(req, res, user);
+  if (req.method === "GET" && url.pathname === "/api/mail/status") return mailStatus(res, user);
+  if (req.method === "POST" && url.pathname === "/api/mail/test") return mailTest(req, res, user);
+  if (req.method === "POST" && url.pathname === "/api/notify") return notify(req, res, user);
   if (req.method === "GET" && url.pathname === "/api/data") return send(res, 200, await getVisibleData(user));
   if (url.pathname.startsWith("/api/data/")) {
     checkOrigin(req);

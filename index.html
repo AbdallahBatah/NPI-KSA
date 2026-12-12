@@ -609,7 +609,7 @@ async function refreshServerStore(){
       COLS.forEach(c=>S[c]={});
       S.team[session.user.id]={id:session.user.id,name:session.user.name,username:session.user.username,role:session.user.role,active:session.user.active,mustChange:true};
     }else{
-      try{const data=await api('/api/data',{headers:{'Content-Type':'application/json'}});COLS.forEach(c=>S[c]=data[c]||{})}
+      try{const data=await api('/api/data',{headers:{'Content-Type':'application/json'}});COLS.forEach(c=>S[c]=data[c]||{});if(!MT)MB=null;if(!MAIL)mailProbe()}
       catch(err){if(err.status===401){SESS=null;meId=null;COLS.forEach(c=>S[c]={})}else throw err}
     }
   }else{
@@ -620,7 +620,7 @@ async function refreshServerStore(){
 const BROWSER_DL={save:async({filename,data})=>{const u=URL.createObjectURL(data);const a=document.createElement('a');a.href=u;a.download=filename;a.rel='noopener';a.style.display='none';document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),15000);return{status:'saved'}}};
 const wq={};
 function queue(key,fn){const p=(wq[key]||Promise.resolve()).then(fn,fn);wq[key]=p.catch(()=>{});return p}
-async function put(col,id,data){INF++;try{return await putNow(col,id,data)}finally{INF--}}
+async function put(col,id,data){mailArm();INF++;try{return await putNow(col,id,data)}finally{INF--;mailLater()}}
 async function putNow(col,id,data){
   if((location.protocol==='file:'||E2E_MODE)&&window.__npiFreeze)return;
   data=clone(data); data.id=id; if(col==='projects')LC_M=null;
@@ -633,7 +633,7 @@ async function putNow(col,id,data){
   if(DB){try{await queue(col+'/'+id,()=>DB.collection(col).doc(id).set(data))}catch(e){toast(e?.code==='quota_exceeded'?'امتلأت مساحة البيانات':'تعذّر الحفظ — تحقق من صلاحية التعديل');console.warn(e)}}
   else saveLocal();
 }
-async function del(col,id){INF++;try{return await delNow(col,id)}finally{INF--}}
+async function del(col,id){mailArm();INF++;try{return await delNow(col,id)}finally{INF--;mailLater()}}
 async function delNow(col,id){if((location.protocol==='file:'||E2E_MODE)&&window.__npiFreeze)return;if(MODE==='server'){try{await api(`/api/data/${encodeURIComponent(col)}/${encodeURIComponent(id)}`,{method:'DELETE'});auditLog('delete',col,id,S[col][id],null);delete S[col][id];schedule()}catch(e){toast(e.message||'تعذّر الحذف');throw e}return}auditLog('delete',col,id,S[col][id],null);delete S[col][id];schedule();if(DB){try{await queue(col+'/'+id,()=>DB.collection(col).doc(id).delete())}catch(e){toast('تعذّر الحذف')}}else saveLocal()}
 const L=col=>Object.values(S[col]);
 async function initStore(){
@@ -1229,8 +1229,9 @@ function taskRow(x){const a=x.go?`data-act="nav" data-r="${x.go}" data-tab="${x.
   return `<div class="task tk ${seen?'seen':'new'}" data-tk="${esc(taskKey(x))}"><span class="dot" ${seen?'':'title="مهمة جديدة لم تُفتح بعد"'}></span><div class="ic ${seen?'ok':(x.tone||'')}">${IC[x.ic]||IC.doc}</div><div class="pj" title="المشروع">${esc(x.pj||'عام')}</div><div class="tx"><b>${esc(x.title)}</b><span>${esc(x.sub||'')}</span></div><button class="btn sm ${seen?'':(x.tone==='bad'||x.tone==='warn'?'pri':'')}" ${a} data-seen="1">${x.btn||'فتح'}</button></div>`}
 // opening a task (its action button) marks it as opened: the pulsing dot goes and the row turns green
 document.addEventListener('click',e=>{const b=e.target.closest?.('[data-seen]');const row=b?.closest('[data-tk]');if(!row)return;seenMark(row.dataset.tk);row.classList.remove('new');row.classList.add('seen');row.querySelector('.ic')?.classList.add('ok');const n=document.querySelectorAll('#myTasks .task.tk.new').length;const pill=document.querySelector('#myTasks [data-newn]');if(pill){pill.textContent=n?n+' جديدة':'لا جديد';pill.className='pill '+(n?'acc':'ok')}},true);
-function homeTasks(){const ft=myFtasks('mine').filter(x=>x.status!=='done').map(t=>({ic:'check',tone:ftOverdue(t)?'bad':'info',pj:P(t.project)?.name||'',title:t.title,sub:`مهمة متابعة${t.by&&t.by!==ME.id?' من '+mname(t.by):''}${t.due?' • الموعد '+dslash(t.due):''}`,act:'ftEdit',id:t.id,btn:'فتح'}));
-  const all=[...tasks(),...ft];return[...all.filter(x=>!isSeen(x)),...all.filter(isSeen)]}
+function allTasks(){const ft=myFtasks('mine').filter(x=>x.status!=='done').map(t=>({ic:'check',tone:ftOverdue(t)?'bad':'info',pj:P(t.project)?.name||'',title:t.title,sub:`مهمة متابعة${t.by&&t.by!==ME.id?' من '+mname(t.by):''}${t.due?' • الموعد '+dslash(t.due):''}`,act:'ftEdit',id:t.id,btn:'فتح'}));
+  return[...tasks(),...ft]}
+function homeTasks(){const all=allTasks();return[...all.filter(x=>!isSeen(x)),...all.filter(isSeen)]}
 
 /* ------ PIPELINE ------ */
 function pipelineView(){
@@ -1966,7 +1967,7 @@ EXPORTS.matrix=()=>{const m=MX();return{name:'مصفوفة الاعتماد',col
 let atab='users';
 function adminView(){const tabs=[['users','المستخدمون','admin.users'],['roles','الأدوار والصلاحيات','admin.roles'],['matrix','مصفوفة الاعتماد','admin.matrix'],['org','المنشأة','admin.org'],['audit','سجل التدقيق','admin.audit']].filter(t=>perm(t[2]));
   if(!tabs.some(t=>t[0]===atab))atab=tabs[0]?.[0];let b='';
-  if(atab==='users'){const ts=fTeam();b=toolbar('team',{ph:'بحث بالاسم أو اسم المستخدم…',selects:[{k:'role',all:'كل الأدوار',opts:Object.values(ROLEDEFS()).map(r=>[r.key,r.name])},{k:'st',all:'كل الحالات',opts:[['active','نشط'],['off','موقوف'],['first','بانتظار أول دخول']]}],count:ts.length,exp:'team',extra:`<button class="btn sm pri" data-act="editMember">${IC.plus} مستخدم</button>${canLoadCompany()&&companyPending().users.length?`<button class="btn sm" data-act="loadCompany">${IC.download} مستخدمو الشركة</button>`:''}`})+
+  if(atab==='users'){const ts=fTeam();b=mailCard()+toolbar('team',{ph:'بحث بالاسم أو اسم المستخدم…',selects:[{k:'role',all:'كل الأدوار',opts:Object.values(ROLEDEFS()).map(r=>[r.key,r.name])},{k:'st',all:'كل الحالات',opts:[['active','نشط'],['off','موقوف'],['first','بانتظار أول دخول']]}],count:ts.length,exp:'team',extra:`<button class="btn sm pri" data-act="editMember">${IC.plus} مستخدم</button>${canLoadCompany()&&companyPending().users.length?`<button class="btn sm" data-act="loadCompany">${IC.download} مستخدمو الشركة</button>`:''}`})+
    `<div class="card tcards"><div class="tw"><table><thead><tr><th>الاسم</th><th>الدور</th><th>اسم المستخدم</th><th>الجوال</th><th>الحالة</th><th>آخر دخول</th><th></th></tr></thead><tbody>${ts.map(m=>`<tr><td><b>${esc(m.name)}</b>${demoTag(m)}</td><td>${esc(roleName(m.role))}</td><td dir="ltr" style="text-align:right">${esc(m.username||'—')}</td><td dir="ltr" style="text-align:right">${esc(m.phone||'')}</td><td>${userPill(m)}</td><td>${ftime(m.lastLogin)||'—'}</td><td><button class="btn sm" data-act="editMember" data-id="${m.id}">تعديل</button></td></tr>`).join('')}</tbody></table></div>
    <div class="mcards">${ts.map(m=>`<div class="mcard" data-act="editMember" data-id="${m.id}"><div class="r1"><b>${esc(m.name)}</b>${userPill(m)}</div><div class="r2"><span>${esc(roleName(m.role))}</span><span dir="ltr">${esc(m.username||'')}</span></div></div>`).join('')}</div></div>`}
   if(atab==='roles'){const R=Object.values(ROLEDEFS());b=`<div class="toolbar"><span class="hint" style="flex:1;min-width:200px">الدور الأساسي يحدد مهام المستخدم في دورة العمل، والصلاحيات تحدد الشاشات والبيانات التي يراها ويعدلها.</span><div class="tb-acts"><button class="btn sm pri" data-act="editRole">${IC.plus} دور جديد</button><details class="dd"><summary class="btn sm">${IC.download} تصدير</summary><div class="dd-menu"><button data-act="exp" data-k="roles" data-f="xlsx">Excel (.xlsx)</button><button data-act="exp" data-k="roles" data-f="csv">CSV</button></div></details></div></div>
@@ -2123,7 +2124,7 @@ async function runUi(act,dataset,fills={},btn=null,then=null){
       Object.entries(fills).forEach(([k,v])=>{if(v!==undefined&&v!==null&&v!=='')setPath(sh.draft,k,v)});
       const acts=sh.actions||[];const a=btn?acts.find(x=>String(x.label).includes(btn)):acts[0];
       if(!a)throw new Error('تعذّر إيجاد زر التنفيذ: '+btn);
-      sh.err='';const r=await a.fn(sh.draft);await waitIdle();
+      sh.err='';mailArm();const r=await a.fn(sh.draft);await waitIdle();
       if(r===false)throw new Error(stripTags(sh.err)||'لم يكتمل الإجراء');
       res=typeof r==='string'?r:'';
       if(then&&SH&&SH!==sh){const b2=(SH.actions||[]).find(x=>String(x.label).includes(then));if(b2){await b2.fn(SH.draft);await waitIdle()}}
@@ -2466,6 +2467,7 @@ document.addEventListener('click',e=>{
   const fn=A[a];if(!fn)return;
   // a second click while the first is still saving must not repeat the operation (double receipts / double issues)
   const key=a+'|'+(el.dataset.id||'')+'|'+(el.dataset.i||'');if(RUNNING.has(key))return;
+  mailArm(); // the other users' task lists as they are before this action
   const r=fn(el.dataset,el);
   if(r&&typeof r.then==='function'){RUNNING.add(key);r.then(()=>RUNNING.delete(key),()=>RUNNING.delete(key))}
 });
@@ -3267,8 +3269,30 @@ function clientTree(ps){const m=money();const one=p=>{const du=m?projDue(p):null
   return `<div id="clientTree">${Object.values(groups).map(g=>{const tot=m?sum(g,p=>{const du=projDue(p);return du.open+du.unbilled}):0;const n=m?sum(g,p=>projDue(p).n):0;return`<div class="card" style="box-shadow:none;margin-bottom:10px" data-gtree><div class="hd" style="padding:10px 14px"><h3 style="font-size:14px">عقد: ${esc(g[0].gname||'')} <span class="faint">${esc(g[0].gno||'')}</span></h3><span class="pill plain">${g.length} مشاريع</span>${m?`<span class="pill ${tot>0.5?'warn':'ok'}">${tot>0.5?`مستحق ${sarT(tot)} عن ${n} دفعة`:'لا مستحقات'}</span>`:''}</div><div style="padding-inline-start:14px;border-inline-start:3px solid var(--line)">${g.map(one).join('')}</div></div>`}).join('')}${singles.length?`<div class="card" style="box-shadow:none">${singles.map(one).join('')}</div>`:''}</div>`}
 async function syncGroupContract(q,x){if(!q.gid)return;for(const m of grpAt(q,'contract_review').filter(z=>z.id!==q.id)){const mm=pc(m.id);mm.contract={...mm.contract,...clone(x)};await saveP(mm)}}
 async function waiveSiblings(q){if(!q.gid)return;for(const z of advMembers(q).filter(m=>m.id!==q.id)){const s=pc(z.id);s.setup={...(s.setup||{}),advWaiver:{...clone(q.setup.advWaiver)}};plog(s,'استثناء الدفعة المقدمة للعقد كله (اعتماد المدير العام)',1);await waiveAdvance(s);checkSetup(s);await saveP(s)}}
+/* ------ e-mail notifications (company server only) ------
+   Whoever gets a new task because of what I just did is e-mailed: the task lists of the other users are computed
+   before and after my action with the same rules as «مهام بانتظارك», and the new entries are reported to the server,
+   which owns the addresses and sends the messages (Resend). */
+let MAIL=null,MB=null,MB_AT=0,MT=null;
+const MAIL_ON=()=>MODE==='server'&&!!MAIL?.enabled&&!!ME;
+function tasksOf(u){const me=ME;ME=u;try{return allTasks()}catch(e){return[]}finally{ME=me}}
+function mailSnap(){const m={};L('team').filter(u=>u.active!==false&&u.id!==ME.id).forEach(u=>{m[u.id]=new Map(tasksOf(u).map(t=>[taskKey(t),t]))});return m}
+function mailArm(){if(!MAIL_ON()||MT)return;if(!MB||Date.now()-MB_AT>60000){MB=mailSnap();MB_AT=Date.now()}}
+function mailLater(){if(!MAIL_ON()||!MB)return;clearTimeout(MT);MT=setTimeout(mailFlush,1200)}
+function mailFlush(){if(INF>0){MT=setTimeout(mailFlush,400);return}MT=null;if(!MAIL_ON()||!MB)return;
+  const now=mailSnap();const items=[];Object.entries(now).forEach(([uid,ts])=>{const was=MB[uid];if(!was)return;ts.forEach((t,k)=>{if(!was.has(k))items.push({to:uid,key:k,pj:t.pj||'',title:t.title||t.full||'',sub:stripTags(String(t.sub||'')),go:t.go||'home'})})});
+  MB=now;MB_AT=Date.now();if(items.length)api('/api/notify',{method:'POST',body:JSON.stringify({items:items.slice(0,80)})}).catch(()=>{})}
+async function mailProbe(){if(MODE!=='server'||!SESS)return;try{MAIL=await api('/api/mail/status',{headers:{'Content-Type':'application/json'}})}catch(e){MAIL={enabled:false}}schedule()}
+function mailCard(){if(MODE!=='server'||!perm('admin.users')||!MAIL)return'';const act=L('team').filter(u=>u.active!==false);const no=act.filter(u=>!String(u.email||'').trim());
+  return `<div class="card" id="mailCard" style="margin-bottom:16px"><div class="hd"><h3>إشعارات البريد الإلكتروني</h3><span class="pill ${MAIL.enabled?'ok':'plain'}">${MAIL.enabled?'مفعّلة':'غير مفعّلة'}</span>${MAIL.enabled?`<div class="acts"><button class="btn sm" data-act="mailTest">رسالة تجريبية إلى بريدي</button></div>`:''}</div><div class="bd stack">
+  ${MAIL.enabled?`<p class="muted" style="margin:0">تُرسل رسالة لكل مستخدم عند ظهور مهمة جديدة بانتظاره (اعتماد، مراجعة، استلام، فوترة…)، وعند رد العميل على رابط الموافقة. المرسل: <b dir="ltr">${esc(MAIL.from||'')}</b></p>
+  ${MAIL.testTo?`<div class="alert warn"><span>${IC.alert}</span><div>وضع التجربة: كل الرسائل تُحوَّل إلى <b dir="ltr">${esc(MAIL.testTo)}</b> ويُذكر المستلم الأصلي في العنوان.</div></div>`:MAIL.trial?`<div class="alert warn"><span>${IC.alert}</span><div>المرسل الحالي هو عنوان التجربة من Resend، وهو لا يوصّل إلا إلى بريد صاحب حساب Resend. لإرسال الرسائل إلى الموظفين وثّق نطاق الشركة في Resend ثم ضع عنوان المرسل في <b dir="ltr">MAIL_FROM</b>.</div></div>`:''}
+  ${MAIL.lastError?`<div class="alert bad" id="mailErr"><span>${IC.alert}</span><div>آخر خطأ من خدمة البريد (${dts(MAIL.lastErrorAt)}): <span dir="ltr">${esc(MAIL.lastError)}</span></div></div>`:''}
+  ${no.length?`<p class="hint" id="mailNo" style="margin:0">مستخدمون بلا بريد مسجل (${no.length}): ${no.slice(0,12).map(u=>esc(u.name)).join('، ')}${no.length>12?'…':''} — لن تصلهم رسائل حتى يُضاف بريدهم من «تعديل المستخدم».</p>`:''}`
+  :`<p class="muted" style="margin:0">لتفعيلها أضف مفتاح Resend في أسرار الخادم باسم <b dir="ltr">RESEND_API_KEY</b> ثم أعد النشر. لا يُكتب المفتاح في الكود.</p>`}</div></div>`}
+A.mailTest=async()=>{try{const r=await api('/api/mail/test',{method:'POST',body:'{}'});await mailProbe();toast(r.ok?`أُرسلت الرسالة التجريبية إلى ${r.to}`:(r.error||'تعذّر الإرسال'))}catch(e){toast(e.message||'تعذّر الإرسال')}};
 /* ------ boot ------ */
-if(location.protocol==='file:'||E2E_MODE)window.__npi={grp,gTotals,projDue,cset,poPay,termsText,statsData,qrMatrix,projectTrail,signersOf,docStamp,stampText,lineCode,cTotals,tasks,isSeen,resLink,unitCost,DOCS,toPdfBlob,pdfFonts,EXPORTS,makeXlsx,makeCsv,readXlsx,readCsv,qTotals,P,costLines,actualCost,bCost,progressAt,payStatement,contractTokens,siteBal,workRoom,receiptList};
+if(location.protocol==='file:'||E2E_MODE)window.__npi={mailSnap,tasksOf,allTasks,grp,gTotals,projDue,cset,poPay,termsText,statsData,qrMatrix,projectTrail,signersOf,docStamp,stampText,lineCode,cTotals,tasks,isSeen,resLink,unitCost,DOCS,toPdfBlob,pdfFonts,EXPORTS,makeXlsx,makeCsv,readXlsx,readCsv,qTotals,P,costLines,actualCost,bCost,progressAt,payStatement,contractTokens,siteBal,workRoom,receiptList};
 readRoute();
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&SH)closeSheet()});
 initStore();
