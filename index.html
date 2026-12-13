@@ -683,6 +683,8 @@ const item=id=>S.items[id];
 const supplier=id=>S.suppliers[id];
 const loc=p=>'P:'+p;
 const locName=l=>l==='MAIN'?'المستودع الرئيسي':l==='SUP'?'المورد':l==='ADJ'?'تسوية جرد':l==='SALE'?'بيع لجهة خارجية':l?.startsWith('P:')?('موقع: '+(P(l.slice(2))?.name||(S.meta?.deletedProjects?.[l.slice(2)]?S.meta.deletedProjects[l.slice(2)].name+' (محذوف)':'مشروع'))):'—';
+/* the next running number under a heading: after the highest one in use (never the count, which repeats numbers once a record is deleted) */
+const seqNext=(head,vals)=>{let top=0,cnt=0;for(const v of vals){const c=String(v||'');if(!c.startsWith(head))continue;cnt++;const n=parseInt(c.slice(head.length).replace(/^-/,''),10);if(n>top)top=n}return String(Math.max(top,cnt)+1).padStart(3,'0')};
 /* numbers never repeat: the next number follows the highest one in use, including numbers that survive only on stock moves of deleted records */
 function nextCode(prefix,col){prefix=pfx(prefix);const y=new Date().getFullYear();const head=prefix+'-'+y+'-';let top=0,cnt=0;
   const see=c=>{c=String(c||'');if(!c.startsWith(head))return;const n=parseInt(c.slice(head.length),10);if(n>top)top=n};
@@ -946,7 +948,7 @@ async function stampFor(v){
 const extraClaims=p=>L('claims').filter(c=>c.project===p.id&&c.kind==='extra'&&!c.cancelled);
 const extrasSub=p=>r2(sum(extraClaims(p),c=>N(c.amount)));
 function cTotals(p){const t=qTotals(p.quote);const e=extrasSub(p);return{base:t,extra:e,sub:r2(t.sub+e),vat:r2((t.sub+e)*VAT),total:r2((t.sub+e)*(1+VAT))}}
-const nextPF=()=>{const y=new Date().getFullYear();const px=pfx('PF');const n=L('claims').filter(c=>String(c.invoiceNo||'').startsWith(px+'-'+y)).length+1;return`${px}-${y}-${String(n).padStart(3,'0')}`};
+const nextPF=()=>{const y=new Date().getFullYear();const px=pfx('PF');return`${px}-${y}-${seqNext(px+'-'+y+'-',L('claims').map(c=>c.invoiceNo))}`};
 const bQty=(p,l)=>N(l.qty)+N(p?.overRes?.[l.id]);
 /* ------ budget line numbers: one company-wide number per line, so expense vouchers can be filtered by line across projects ------ */
 const CODE_BASE={material:1000,labor:2000,equipment:3000,indirect:4000};
@@ -2739,7 +2741,7 @@ A.reviewPR=d=>{const x0=S.prs[d.id];const sups=L('suppliers');const st=x0.status
     else if(st==='fin'){{const te=termsError(x.terms||{});if(te)return shErr(te)}x.finAt=nowISO();const lim=MX().prGmAbove;if(lim&&prGross(x)<=lim){x.status='po';x.poNo=nextPO();x.autoGm=true}else x.status='gm'}
     else{x.status='po';x.gmAt=nowISO();x.poNo=nextPO()}
     x.history=[...(x.history||[]),{t:nowISO(),by:ME.id,st,note:x.decNote||''}];delete x.decNote;await put('prs',x0.id,x);return x.status==='po'?`صدر أمر الشراء ${x.poNo}${x.autoGm?' (ضمن حد الاعتماد)':''}`:'تم التحويل'}},{label:'رفض',cls:'bad',fn:async x=>{if(!x.decNote)return shErr('اكتب سبب الرفض في ملاحظة القرار');await put('prs',x0.id,{...clone(x0),status:'rejected',rejectNote:x.decNote,history:[...(x0.history||[]),{t:nowISO(),by:ME.id,st,note:x.decNote}]});return'رُفض الطلب'}}]})};
-function nextPO(){const y=new Date().getFullYear();const P_=pfx('PO');const n=L('prs').filter(p=>(p.poNo||'').startsWith(P_+'-'+y)).length+1;return`${P_}-${y}-${String(n).padStart(3,'0')}`}
+function nextPO(){const y=new Date().getFullYear();const P_=pfx('PO');return`${P_}-${y}-${seqNext(P_+'-'+y+'-',L('prs').map(p=>p.poNo))}`}
 function poText(x,noPrice){const s=supplier(x.supplierId);const t=prTotal(x);if(noPrice)return `أمر شراء رقم ${x.poNo}\nالمورد: ${s?.name||''}\n\nالأصناف:\n${x.lines.map((l,i)=>`${i+1}. ${l.name} — ${fmt(l.qty)} ${l.unit}`).join('\n')}\n\nميعاد التسليم: ${fdate(x.deliveryDate)}\nمكان التسليم: ${locName(x.place)}`;return `أمر شراء رقم ${x.poNo}\nمن: ${CO().nameAr}\nإلى: ${s?.name||''}\nالتاريخ: ${fdate(x.gmAt)}\n\nالأصناف:\n${x.lines.map((l,i)=>`${i+1}. ${l.name} — ${fmt(l.qty)} ${l.unit} × ${fmt(l.price,2)} = ${fmt(N(l.qty)*N(l.price),2)} ${x.currency||'SAR'}`).join('\n')}\n\nالإجمالي قبل الضريبة: ${fmt(t,2)} ${x.currency||'SAR'}\nضريبة القيمة المضافة 15%: ${fmt(t*VAT,2)} ر.س\nالإجمالي: ${fmt(t*(1+VAT),2)} ر.س\n\nميعاد التسليم: ${fdate(x.deliveryDate)}\nمكان التسليم: ${locName(x.place)}\nحد الائتمان: ${fmt(x.creditLimit)} ر.س\nشروط الدفع: ${poTerms(x)}`}
 A.viewPO=d=>{const x=S.prs[d.id];const s=supplier(x.supplierId);const txt=poText(x,!money());openSheet({title:`أمر الشراء ${esc(x.poNo)}`,draft:{},body:()=>`<pre style="white-space:pre-wrap;font-family:var(--f-body);background:var(--surface-2);padding:14px;border-radius:8px;border:1px solid var(--line);margin:0;font-size:13.5px">${esc(txt)}</pre><dl class="dl"><dt>بريد المورد</dt><dd><span style="user-select:all">${esc(s?.email||'غير مسجل')}</span></dd><dt>حالة الإرسال</dt><dd>${x.sentAt?`أُرسل ${fdate(x.sentAt)}`:'لم يُرسل'}</dd></dl><div class="row" style="gap:8px;flex-wrap:wrap">${MAIL?.enabled&&s?.email&&money()?`<button class="btn pri" data-act="mailSendPO" data-id="${x.id}">${IC.mail} إرسال عبر Resend</button>`:''}${s?.email&&money()?`<a class="btn" href="mailto:${encodeURIComponent(s.email)}?subject=${encodeURIComponent('أمر شراء '+x.poNo)}&body=${encodeURIComponent(txt)}" target="_blank" rel="noopener">فتح في البريد</a>`:''}</div><div class="hint">يمكنك الإرسال مباشرة عبر Resend أو نسخ النص وإرساله، ثم تسجيل الإرسال.</div>`,
   actions:[{label:'نسخ نص الأمر',cls:'',fn:async()=>{try{await navigator.clipboard.writeText(txt);toast('تم النسخ')}catch(e){toast('حدد النص وانسخه يدوياً')}return false}},...(money()?[{label:'أمر الشراء PDF',cls:'',fn:async()=>{openDoc('po',x.id);return false}}]:[]),...(x.sentAt||!is('pgm','fin','gm')?[]:[{label:'تسجيل كمرسل للمورد',fn:async()=>{await put('prs',x.id,{...clone(x),sentAt:nowISO(),sentBy:ME.id});return'سُجّل الإرسال'}}])]})};
@@ -2834,7 +2836,7 @@ const salePlace=b=>[b?.country,b?.city].filter(Boolean).join(' — ');
 const saleItems=s=>(s.lines||[]).map(l=>`${esc(l.name)} × ${fmt(l.qty)}`).join('، ');
 function pendingSale(itemId,excl){return sum(L('sales').filter(s=>s.status==='fin'&&s.id!==excl),s=>sum((s.lines||[]).filter(l=>l.itemId===itemId),l=>l.qty))}
 const saleMoved=(s,itemId)=>r2(sum(L('moves').filter(m=>m.kind==='sale'&&(m.saleId===s.id||(!m.saleId&&m.ref===s.code))&&m.itemId===itemId),m=>m.qty));
-function nextSaleInv(){const y=new Date().getFullYear();const p=pfx('SI');const n=L('sales').filter(s=>(s.invoiceNo||'').startsWith(p+'-'+y)).length+1;return`${p}-${y}-${String(n).padStart(3,'0')}`}
+function nextSaleInv(){const y=new Date().getFullYear();const p=pfx('SI');return`${p}-${y}-${seqNext(p+'-'+y+'-',L('sales').map(s=>s.invoiceNo))}`}
 function moneyWords(n,cur){const c=SALE_CUR[cur]||SALE_CUR.SAR;let whole=Math.floor(Math.abs(N(n))+1e-9),frac=Math.round((Math.abs(N(n))-whole)*100);if(frac>=100){whole+=1;frac=0}return`${tafqit(whole)} ${c[0]}${frac?` و${tafqit(frac)} ${c[2]}`:''} فقط لا غير`}
 function fSales(){const f=fl('sales');return L('sales').filter(s=>qm(f.q,s.code,s.invoiceNo,s.buyer?.name,s.buyer?.country,s.buyer?.city,...(s.lines||[]).map(l=>l.name))&&(!f.st||s.status===f.st)&&inR(s.invoiceDate||s.at,f.from,f.to)).sort((a,b)=>(b.at||'').localeCompare(a.at||''))}
 
