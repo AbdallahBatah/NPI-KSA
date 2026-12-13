@@ -41,19 +41,19 @@ const boqD=Object.fromEntries(seed.projects[D].budget.boq.map(b=>[b.code,b.id]))
   await as('eng1','project-'+D);await click('[data-act="logWork"]');
   ok((await pg.locator('#sheet thead').innerText()).includes('تسمح به المواد'),`${tag} 4 daily sheet shows what the site materials allow`);
   const room=(await pg.locator(`#sheet [data-room="${boqD.electrical}"]`).innerText()).replace(/,/g,'');
-  ok(near(room,446,0.5),`${tag} 4 electrical work allowed by received materials = ${room} (half the cables and room unit are on site)`);
+  ok(near(room,3496,0.5),`${tag} 4 electrical work allowed by the best-covered material on site = ${room} (the inverter is on site; only half the cables are)`);
   ok((await pg.locator(`#sheet [data-room="${boqD.piling}"]`).innerText()).trim()==='—',`${tag} 4 a work line with no linked material is not limited`);
   ok((await pg.locator('#sheet').innerText()).includes('الإرفاق غير متاح في المعاينة المحلية'),`${tag} 6 local preview says attachments need the server`);
   await ovf('daily work sheet');
   await pg.fill(`#sheet [data-k="q.${boqD.electrical}"]`,'500');await btn('حفظ الإنجاز');
-  let e=await shErr();ok(await sheetOpen()&&e.includes('مواد الموقع لا تكفي')&&e.includes('كابلات'),`${tag} 4 work beyond the site materials is refused: ${e.slice(0,90)}`);
-  s=await ST();ok(near(done(s,D,boqD.electrical),2604),`${tag} 4 nothing was saved by the refused entry`);
-  await pg.fill(`#sheet [data-k="q.${boqD.electrical}"]`,'400');await btn('حفظ الإنجاز');s=await ST();
-  ok(!(await sheetOpen())&&near(done(s,D,boqD.electrical),3004),`${tag} 4 work within the site materials is saved`);
+  let e=await pg.locator('#toast').innerText();s=await ST();ok(!(await sheetOpen())&&near(done(s,D,boqD.electrical),3104)&&e.includes('تنبيه')&&e.includes('كابلات'),`${tag} 4 electrical work goes on with the materials that arrived; a warning names the cables still short: ${e.slice(0,90)}`);
+  ok(await pg.evaluate(([pid])=>{const k=window.__npi;return ['ic6','ic70'].every(id=>k.bal('P:'+pid,id)>=0)},[D]),`${tag} 4 no site balance goes below zero`);
+  await as('eng1','project-'+D);await click('[data-act="logWork"]');await pg.fill(`#sheet [data-k="q.${boqD.electrical}"]`,'400');await btn('حفظ الإنجاز');s=await ST();
+  ok(!(await sheetOpen())&&near(done(s,D,boqD.electrical),3504),`${tag} 4 a second entry on the same work item is saved`);
   await tab('materials');const mt=await pg.locator('.content').innerText();
   ok(mt.includes('المستهلك بالتنفيذ')&&/1,100/.test(mt)&&/\b130\b/.test(mt),`${tag} 5 materials tab shows what execution consumed (panels 1,100) and what is left on site (130)`);await ovf('materials tab');
   await click('[data-act="newReturn"]');const rt=await pg.locator('#sheet').innerText();ok(/\b130\b/.test(rt)&&!/1,230/.test(rt),`${tag} 5 only unconsumed stock can be returned (130 panels, not 1,230)`);await closeSheet();
-  await as('eng1','projects');if(await has('[data-act="dailyForm"]')){await click('[data-act="dailyForm"]');await pg.fill(`#sheet [data-k="q.${D}.${boqD.electrical}"]`,'1000');await btn('حفظ النموذج');e=await shErr();ok(e.includes('مواد الموقع لا تكفي'),`${tag} 4 multi-site daily form applies the same rule`);await closeSheet()}else ok(false,`${tag} no multi-site daily form button`);
+  await as('eng1','projects');if(await has('[data-act="dailyForm"]')){await click('[data-act="dailyForm"]');ok(await pg.locator(`#sheet [data-k="q.${D}.${boqD.electrical}"]`).count()===1,`${tag} 4 the multi-site daily form lists the work item`);await closeSheet()}else ok(false,`${tag} no multi-site daily form button`);
 
   // ---------- 7) issue: never beyond the request, never twice ----------
   s=await ST();const mr=Object.values(s.mreqs).find(m=>m.code==='MR-2026-002');
