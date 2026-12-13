@@ -375,3 +375,11 @@ and browser executable assumptions before they can run on Replit.
     and an audit entry is written.
 - Movements at the site of a deleted project are sent to the browser as plain stock history (they no longer
   belong to a project), so main-warehouse balances stay right for everyone.
+
+## Budgets of a multi-project contract in one screen (13 December 2026)
+
+When one contract covers several projects, the budget preparation screen of any of them shows a tab per project of the
+contract (projects still in study or in budget preparation). Each project keeps its own budget lines and work items; a
+project can start from the lines of another project of the same contract or from an empty budget, and one save stores
+every changed budget. A mistake in one project is reported with its name and nothing is saved. Each budget is still
+sent to the general manager for approval on its own. Tests: `tests/t22.js`, `tests/t22-server.browser.js`.
