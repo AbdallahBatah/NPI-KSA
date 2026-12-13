@@ -80,7 +80,7 @@ const PNG=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42
  ok(m&&m.body.subject.includes('اعتماد نهائي لطلب شراء')&&m.body.html.includes('فتح في النظام')&&m.body.html.includes(`http://127.0.0.1:${PORT}/#home`)&&m.body.html.includes('الإجراء من:')&&m.body.text.includes('اعتماد نهائي'),'B the general manager is told which request waits for him, with a link ('+(m&&m.body.subject)+')');
  ok(!inbox().slice(n0).some(x=>x.body.to[0]===MAILS.finance),'B nobody is written to about his own action');
  await pg.waitForTimeout(1800);const n1=inbox().length;
- await as('gm','home');await click('#myTasks [data-act="reviewMreq"][data-id="mr004e"]');await btn('اعتماد');ok(await waitMail(n1+1),'B the general manager approves a material request: a message is sent');
+ await as('pgm','home');await click('#myTasks [data-act="reviewMreq"][data-id="mr004e"]');await btn('اعتماد');ok(await waitMail(n1+1),'B the projects manager approves a material request: a message is sent');
  m=inbox().slice(n1).find(x=>x.body.to[0]===MAILS.store);ok(m&&m.body.html.includes('MR-')&&m.body.html.includes(seed.projects.pdemo4.name.slice(0,12)),'B the storekeeper is told to prepare the materials, with the project name ('+(m&&m.body.subject)+')');
  ok(!inbox().slice(n1).some(x=>x.body.to[0]===MAILS.admin),'B the approver himself gets nothing');
  await pg.waitForTimeout(1800);const n2=inbox().length;await pg.reload();await pg.waitForTimeout(2500);ok(inbox().length===n2,'B reloading or browsing sends nothing');

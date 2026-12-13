@@ -144,7 +144,7 @@ const iso=d=>new Date(Date.now()-d*864e5-new Date().getTimezoneOffset()*6e4).toI
   // ---------- 7) material request PDF and issue date ----------
   await as(engUser,'project-'+D);await pg.evaluate(()=>{window.__npiAutoDoc=true});await tab('materials');await click('[data-act="newMreq"]');await pg.fill(`#sheet [data-k="q.${nl.id}"]`,'2');await pg.fill('#sheet [data-k="date"]',iso(3));await btn('إرسال للاعتماد');
   ok(await waitDoc()&&(await sheetTitle()).includes('طلب مواد'),`${tag} 7 the request form PDF is shown as soon as the request is sent`);await closeSheet();s=await ST();const mr=Object.values(s.mreqs).filter(m=>m.project===D).sort((a,b)=>b.at.localeCompare(a.at))[0];
-  await as('gm','project-'+D);await tab('materials');await click(`[data-act="reviewMreq"][data-id="${mr.id}"]`);await btn('اعتماد');s=await ST();ok(s.mreqs[mr.id].approvedBy==='u0001',`${tag} 7 the approval keeps who approved`);
+  await as('pgm','project-'+D);await tab('materials');await click(`[data-act="reviewMreq"][data-id="${mr.id}"]`);await btn('اعتماد');s=await ST();ok(s.mreqs[mr.id].approvedBy==='u0002',`${tag} 7 the approval keeps who approved`);
   await patch(s=>{s.moves.buyd={id:'buyd',itemId:'idcc',qty:10,from:'SUP',to:'MAIN',kind:'grn',ref:'GRN-T',cost:4500,at:new Date().toISOString()}});
   await as('store','home');await click(`[data-act="fulfillMreq"][data-id="${mr.id}"]`);ok(await pg.inputValue('#sheet [data-k="date"]')===iso(0),`${tag} 7 the storekeeper is asked for the issue date, today by default`);await ovf('issue form');
   await pg.fill('#sheet [data-k="date"]',iso(-2));await btn('تنفيذ');ok((await shErr()).includes('بعد تاريخ اليوم'),`${tag} 7 a future issue date is refused`);
