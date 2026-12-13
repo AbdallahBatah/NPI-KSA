@@ -174,3 +174,26 @@ contract (projects still in study or in budget preparation). Each project keeps 
 project can start from the lines of another project of the same contract or from an empty budget, and one save stores
 every changed budget. A mistake in one project is reported with its name and nothing is saved. Each budget is still
 sent to the general manager for approval on its own. Tests: `tests/t22.js`, `tests/t22-server.browser.js`.
+
+## Reversals and returns for the accountant (13 December 2026)
+
+Finance → «المردودات وعكس السندات». Nothing is deleted or edited: every operation is a mirrored entry with its own
+number (`REV-year-nnn`), a date and a reason, and needs the permission `fin.reverse` (finance, general manager and
+system administrator by default; it can be given to other roles in Settings → roles).
+
+| Operation | What is stored | Effect |
+|---|---|---|
+| Reverse an expense voucher | a negative `costs` record on the same budget line (`rev.of`) | the amount returns to the project's budget line |
+| Reverse a receipt voucher | a negative entry in the payments of the claim or the material sale | the amount is due from the customer again |
+| Reverse a supplier payment | a negative paid `spay` record (or a negative entry in the invoice payments) | the amount is owed to the supplier again |
+| Sales return | `sales.returns[]` + `moves` SALE→MAIN (`sale_return`) | quantities back to the main warehouse, invoice reduced; money collected above it can be handed back |
+| Purchase return | `grns.returns[]` + `moves` place→SUP (`preturn`) | quantities leave the warehouse or the project site; debit note (order and invoice reduced) or replacement (order reopened) |
+
+The server refuses reversing more than the original, a reversal without a reason or not matching its original, and any
+edit or removal of a stored reversal. Tests: `tests/t23.js`, `tests/t23-server.browser.js`.
+
+## A new project for a saved client (13 December 2026)
+
+The projects screen has «مشروع جديد»: the client is chosen from the saved clients and the project starts at the study
+stage. The clients screen has the same button on every client and inside the client's card. Prospects are still
+registered from the pipeline screen. Test: `tests/t24.js`.
