@@ -266,3 +266,10 @@ An issue note moves the materials into the project's stock only when their recei
 project's materials tab now shows a notice with every issue note still waiting, who must confirm it, and a column
 «في الطريق» in the materials table. The receipt is confirmed by the project's engineer or by the projects manager.
 Tests: `tests/t28.js`, `tests/t28-server.browser.js`.
+
+## Warehouse issues enter the project's stock directly (13 December 2026)
+
+When the storekeeper issues an approved material request, the materials enter the project's stock at once: the issue
+note is closed as received in the same step and the request shows what was received. No confirmation from the site is
+needed. A transfer between two sites, and any issue note left open from before, still waits for a confirmation by the
+receiving project's engineer or the projects manager. Tests: `tests/t15.js`, `tests/t15-server.browser.js`.

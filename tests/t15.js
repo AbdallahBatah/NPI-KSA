@@ -63,17 +63,16 @@ const boqD=Object.fromEntries(seed.projects[D].budget.boq.map(b=>[b.code,b.id]))
   ok(await sheetOpen()&&e.includes('لا يمكن صرف أكثر من الكمية المطلوبة'),`${tag} 7 issuing more than requested is refused: ${e.slice(0,80)}`);
   await pg.fill('#sheet [data-k="q.0"]','1000');await twice('#sheet footer button');s=await ST();
   let iss=Object.values(s.issues).filter(i=>i.mreq===mr.id);
-  ok(iss.length===1&&s.mreqs[mr.id].lines[0].issued===1000&&s.mreqs[mr.id].status==='partial',`${tag} 7 a double click issues once (${iss.length} issue, issued ${s.mreqs[mr.id].lines[0].issued})`);
-  await as('eng1','home');const before=Object.keys(s.moves).length;await twice('[data-act="confirmIssue"]');s=await ST();
-  ok(Object.keys(s.moves).length===before+3&&bal(s,'P:'+D,'ic6')===4000&&bal(s,'MAIN','ic6')===5000,`${tag} 7 a double click on «confirm receipt» moves the stock once (site cables ${bal(s,'P:'+D,'ic6')}, main ${bal(s,'MAIN','ic6')})`);
-  ok(Object.values(s.issues).filter(i=>i.mreq===mr.id).every(i=>i.status==='received'),`${tag} 7 the issue is closed after receipt`);
-  // the rest of the request, then the main stock drops before the engineer confirms
-  await as('store','home');await click(`[data-act="fulfillMreq"][data-id="${mr.id}"]`);ok(await pg.inputValue('#sheet [data-k="q.0"]')==='1500',`${tag} 7 the form offers only the remaining 1,500`);await btn('تنفيذ');
+  ok(iss.length===1&&iss[0].status==='received'&&s.mreqs[mr.id].lines[0].issued===1000&&s.mreqs[mr.id].lines[0].received===1000&&s.mreqs[mr.id].status==='partial',`${tag} 7 a double click issues once (${iss.length} issue, issued ${s.mreqs[mr.id].lines[0].issued})`);
+  ok(Object.values(s.moves).filter(m=>m.ref===iss[0].code).length===iss[0].lines.length&&bal(s,'P:'+D,'ic6')===4000&&bal(s,'MAIN','ic6')===5000,`${tag} 7 the issued cables enter the site's stock at once, without a confirmation from the site (site ${bal(s,'P:'+D,'ic6')}, main ${bal(s,'MAIN','ic6')})`);
+  await as('eng1','home');ok(!(await has('[data-act="confirmIssue"]')),`${tag} 7 nothing is left for the engineer to confirm`);
+  // the rest of the request; the warehouse cannot issue what it does not hold
+  await as('store','home');await click(`[data-act="fulfillMreq"][data-id="${mr.id}"]`);ok(await pg.inputValue('#sheet [data-k="q.0"]')==='1500',`${tag} 7 the form offers only the remaining 1,500`);await closeSheet();
   await patch(s=>{s.moves.drain={id:'drain',itemId:'ic6',qty:4900,from:'MAIN',to:'ADJ',kind:'adj',ref:'TEST',cost:0,at:new Date().toISOString()}});
-  await as('eng1','home');s=await ST();const mv0=Object.keys(s.moves).length;await click('[data-act="confirmIssue"]');const tmsg=await toast();s=await ST();
-  ok(Object.keys(s.moves).length===mv0&&tmsg.includes('لا يكفي')&&bal(s,'MAIN','ic6')===100,`${tag} 8 receipt that would drive the warehouse negative is refused: ${tmsg.slice(0,70)}`);
-  await patch(s=>{delete s.moves.drain});await as('eng1','home');await click('[data-act="confirmIssue"]');s=await ST();
-  ok(bal(s,'MAIN','ic6')===3500&&bal(s,'P:'+D,'ic6')===5500&&s.mreqs[mr.id].status==='done',`${tag} 7 with stock available the receipt goes through and the request is complete`);
+  await as('store','home');await click(`[data-act="fulfillMreq"][data-id="${mr.id}"]`);ok(await pg.inputValue('#sheet [data-k="q.0"]')==='100',`${tag} 8 with 100 left in the warehouse the form offers 100`);await pg.fill('#sheet [data-k="q.0"]','1500');await btn('تنفيذ');e=await shErr();s=await ST();
+  ok(await sheetOpen()&&e.includes('غير متوفرة')&&bal(s,'MAIN','ic6')===100,`${tag} 8 an issue that would drive the warehouse negative is refused: ${e.slice(0,70)}`);await closeSheet();
+  await patch(s=>{delete s.moves.drain});await as('store','home');await click(`[data-act="fulfillMreq"][data-id="${mr.id}"]`);await btn('تنفيذ');s=await ST();
+  ok(bal(s,'MAIN','ic6')===3500&&bal(s,'P:'+D,'ic6')===5500&&s.mreqs[mr.id].status==='done'&&Object.values(s.issues).filter(i=>i.mreq===mr.id).every(i=>i.status==='received'),`${tag} 7 with stock available the rest is issued straight to the site and the request is complete`);
   ok(Object.values(s.items).every(i=>bal(s,'MAIN',i.id)>=0&&bal(s,'P:'+D,i.id)>=0),`${tag} 8 no balance is negative after the whole sequence`);
   // a balance left negative by old data is flagged, and the stock count fixes it
   await patch(s=>{s.moves.old={id:'old',itemId:'ipnl',qty:500,from:'MAIN',to:'ADJ',kind:'adj',ref:'حركة قديمة',cost:0,at:new Date().toISOString()}});
