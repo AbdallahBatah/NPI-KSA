@@ -427,6 +427,7 @@ function visibleMeta(id, record, perms) {
   if (["company", "contractTpl", "roles", "matrix"].includes(id)) return cleanSecrets(record);
   if (id === "org" && (perms.has("admin.org") || perms.has("projects.all"))) return cleanSecrets(record);
   if (id === "demo" && perms.has("admin.demo")) return cleanSecrets(record);
+  if (id === "deletedProjects" && (perms.has("projects.all") || perms.has("view.stock"))) return cleanSecrets(record); // names for the stock history
   return null;
 }
 async function getVisibleData(user) {
@@ -441,8 +442,9 @@ async function getVisibleData(user) {
     if (!collectionAllowedRead(col, user, perms)) continue;
     for (const [id, record] of Object.entries(all[col])) {
       if (col === "projects" && !canSeeProject(record, user, perms, base)) continue;
-      const projectIds = recordProjectIds(col, record, all);
       // A stock move belongs to both of its ends: a transfer between two sites is shown to each site's engineer.
+      // The site of a deleted project is no project any more: its movements stay in the ledger as plain stock history.
+      const projectIds = recordProjectIds(col, record, all).filter(projectId => col !== "moves" || projectMap[projectId]);
       if (col === "moves" ? (projectIds.length > 0 && !projectIds.some(projectId => canSeeProject(projectMap[projectId], user, perms, base)))
         : projectIds.some(projectId => !canSeeProject(projectMap[projectId], user, perms, base))) continue;
       if (col === "meta") {
@@ -1748,6 +1750,94 @@ async function mailClientAnswer(req, approval, id, choiceLabel) {
     meta: { kind: "client", toUserId: approval.by },
   });
 }
+/* ---- deleting a project with everything tied to it (administrators). One transaction:
+   - what is on the project's site goes back to the main warehouse (or is written off, if the administrator says the
+     materials were really used) by a closing stock movement, so the stock ledger keeps its history;
+   - client invoices with their receipts, expense vouchers, material requests, issue and return notes, daily logs,
+     overruns, client approval links, follow-up tasks and QR stamps of the project are deleted;
+   - purchase requests not yet ordered are deleted; purchase orders and their receipts stay (the company still deals
+     with the supplier and holds the materials) and are detached from the project;
+   - a short record of the deleted project is kept in meta/deletedProjects for the stock history and the audit log.
+   Archived projects are not handled here: they carry nothing and are removed with the ordinary delete. */
+const PURGE_LINKED = ["claims", "costs", "mreqs", "issues", "returns", "dlogs", "overruns", "ftasks", "approvals"];
+async function purgeProject(req, res, user) {
+  checkOrigin(req);
+  const body = await readBody(req, 16 * 1024);
+  const { perms } = await permissionsFor(user);
+  if (!perms.has("admin.org") || !perms.has("projects.all")) fail(403, "حذف المشاريع لمسؤول النظام فقط");
+  const id = String(body.id || "");
+  if (!cleanId(id)) fail(400, "رقم المشروع غير صالح");
+  const toMain = body.returnMaterials !== false;
+  const result = await serialized(async () => {
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const found = await client.query("SELECT data FROM npi_records WHERE collection='projects' AND id=$1 FOR UPDATE", [id]);
+      const p = found.rows[0]?.data;
+      if (!p) fail(404, "المشروع غير موجود");
+      if (p.arch) fail(400, "المشروع مؤرشف: يُحذف من صفحة الأرشيف");
+      if (String(body.code || "").trim() !== String(p.code || "")) fail(400, "رقم المشروع المكتوب للتأكيد غير مطابق");
+      const place = `P:${id}`;
+      const now = new Date().toISOString();
+      const ref = `حذف المشروع ${p.code || ""}`.trim();
+      // closing movements for what the site still holds
+      const mv = await client.query("SELECT data FROM npi_records WHERE collection='moves' AND (data->>'to'=$1 OR data->>'from'=$1)", [place]);
+      const bal = new Map();
+      for (const { data: m } of mv.rows) {
+        const b = bal.get(m.itemId) || { qty: 0, inQty: 0, inVal: 0 };
+        const q = Number(m.qty) || 0;
+        if (m.to === place) { b.qty += q; b.inQty += q; b.inVal += q * (Number(m.cost) || 0); }
+        if (m.from === place) b.qty -= q;
+        bal.set(m.itemId, b);
+      }
+      let stockItems = 0, stockValue = 0;
+      for (const [itemId, b] of bal) {
+        const qty = Math.round(b.qty * 100) / 100;
+        if (!(qty > 0)) continue;
+        const cost = b.inQty > 0 ? Math.round((b.inVal / b.inQty) * 100) / 100 : 0;
+        const move = { itemId, qty, from: place, to: toMain ? "MAIN" : "ADJ", kind: toMain ? "return" : "adj", ref, cost, at: now, by: user.id, purge: id };
+        await client.query("INSERT INTO npi_records(collection,id,data) VALUES('moves',$1,$2::jsonb)", [`purge-${crypto.randomBytes(8).toString("hex")}`, JSON.stringify(move)]);
+        stockItems++; stockValue += qty * cost;
+      }
+      const counts = {};
+      const del = await client.query("DELETE FROM npi_records WHERE collection = ANY($1) AND data->>'project'=$2 RETURNING collection", [PURGE_LINKED, id]);
+      for (const r of del.rows) counts[r.collection] = (counts[r.collection] || 0) + 1;
+      const ex = { id, code: p.code || "", name: cut(p.name, 160) };
+      const prs = await client.query("SELECT id,data FROM npi_records WHERE collection='prs' AND data->>'project'=$1", [id]);
+      counts.prsDeleted = 0; counts.poKept = 0;
+      for (const r of prs.rows) {
+        if (!r.data.poNo) { await client.query("DELETE FROM npi_records WHERE collection='prs' AND id=$1", [r.id]); counts.prsDeleted++; continue; }
+        const next = { ...r.data, project: "", exProject: ex };
+        if (next.place === place) next.place = "MAIN";
+        await client.query("UPDATE npi_records SET data=$2::jsonb,updated_at=now() WHERE collection='prs' AND id=$1", [r.id, JSON.stringify(next)]);
+        counts.poKept++;
+      }
+      const grns = await client.query("SELECT id,data FROM npi_records WHERE collection='grns' AND data->>'project'=$1", [id]);
+      for (const r of grns.rows) await client.query("UPDATE npi_records SET data=$2::jsonb,updated_at=now() WHERE collection='grns' AND id=$1", [r.id, JSON.stringify({ ...r.data, project: "", exProject: ex })]);
+      // transfers still on their way from this site to another project follow the materials
+      const out = await client.query("SELECT id,data FROM npi_records WHERE collection='issues' AND data->>'from'=$1 AND data->>'status'='sent'", [place]);
+      for (const r of out.rows) {
+        if (toMain) await client.query("UPDATE npi_records SET data=$2::jsonb,updated_at=now() WHERE collection='issues' AND id=$1", [r.id, JSON.stringify({ ...r.data, from: "MAIN" })]);
+        else await client.query("DELETE FROM npi_records WHERE collection='issues' AND id=$1", [r.id]);
+      }
+      await client.query("DELETE FROM npi_records WHERE collection='_stamp' AND data->>'project'=$1", [id]);
+      const tomb = await client.query("SELECT data FROM npi_records WHERE collection='meta' AND id='deletedProjects' FOR UPDATE");
+      const list = { ...(tomb.rows[0]?.data || {}) };
+      list[id] = { code: p.code || "", name: cut(p.name, 160), client: cut(p.client?.name, 120), stage: p.stage || "", at: now, by: user.id, byName: user.display_name, materials: toMain ? "returned" : "written-off" };
+      await client.query("INSERT INTO npi_records(collection,id,data) VALUES('meta','deletedProjects',$1::jsonb) ON CONFLICT (collection,id) DO UPDATE SET data=EXCLUDED.data,updated_at=now()", [JSON.stringify(list)]);
+      await client.query("DELETE FROM npi_records WHERE collection='projects' AND id=$1", [id]);
+      await client.query("COMMIT");
+      return { project: p, counts, stockItems, stockValue: Math.round(stockValue * 100) / 100 };
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => {});
+      throw error;
+    } finally {
+      client.release();
+    }
+  });
+  await appendAudit(user, "delete", "projects", id, { code: result.project.code, name: `${result.project.name} — حذف المشروع وكل ما يرتبط به` });
+  return send(res, 200, { ok: true, counts: result.counts, stockItems: result.stockItems, stockValue: result.stockValue, materials: toMain ? "returned" : "written-off" });
+}
 async function handleApi(req, res, url) {
   if (req.method === "POST" && url.pathname === "/api/webhooks/resend") return resendWebhook(req, res);
   if (req.method === "GET" && url.pathname === "/api/session") {
@@ -1798,6 +1888,7 @@ async function handleApi(req, res, url) {
   if (req.method === "POST" && url.pathname === "/api/ai/chat") return aiRelay(req, res, user);
   if (req.method === "POST" && url.pathname === "/api/files") return uploadFile(req, res, user);
   if (req.method === "POST" && url.pathname === "/api/stamps") return saveStamp(req, res, user);
+  if (req.method === "POST" && url.pathname === "/api/projects/purge") return purgeProject(req, res, user);
   if (req.method === "GET" && url.pathname === "/api/mail/status") return mailStatus(req, res, user);
   if (req.method === "GET" && url.pathname === "/api/mail/messages") return mailMessages(res, user);
   if (req.method === "POST" && url.pathname === "/api/mail/send") return mailSend(req, res, user);
