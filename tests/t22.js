@@ -62,8 +62,10 @@ const near=(a,b,e=0.05)=>Math.abs(Number(a)-Number(b))<=e;
   await click('#sheet [data-act="addLine"][data-k="boq"]');await pg.fill('#sheet [data-k="boq.0.name"]','أعمال مدنية');await pg.fill('#sheet [data-k="boq.0.share"]','100');await btn('حفظ موازنات العقد');s=await ST();
   ok(s.projects[ids[2]].stage==='budget'&&s.projects[ids[2]].budget.res.length===1&&near(s.projects[ids[2]].budget.res[0].cost,5000)&&s.projects[ids[1]].budget.res[0].name==='بند خاص بالمحطة 2',`${tag} after the fix project 3 is saved with its single line; the others are unchanged`);
 
-  // ---------- once sent for approval a project leaves the shared screen ----------
-  await as('pgm','project-'+ids[0]);await click('[data-act="submitBudget"]');await pg.waitForTimeout(500);await as('pgm','project-'+ids[1]);await click('[data-act="editBudget"]');ok(await pg.locator('#gbTabs button').count()===2&&!(await tabsTxt()).includes('محطة 1'),`${tag} a budget sent for approval is no longer editable from the shared screen`);await closeSheet();
+  // ---------- the budgets of the contract are sent to the general manager together ----------
+  await as('pgm','project-'+ids[0]);await click('[data-act="submitBudget"]');ok(await sheetOpen()&&await pg.locator('#gbSend tbody tr').count()===3,`${tag} sending opens one sheet for the three projects of the contract`);await btn('إرسال 3 مشاريع للمدير العام');s=await ST();
+  ok(ids.every(id=>s.projects[id].stage==='budget_review'&&s.projects[id].budget.status==='submitted')&&new Set(ids.map(id=>s.projects[id].budget.batch)).size===1,`${tag} the three budgets wait for the general manager as one submission`);
+  await as('pgm','project-'+ids[1]);ok(!(await has('[data-act="editBudget"]')),`${tag} a budget sent for approval is no longer editable`);
   // ---------- a project outside a contract keeps the plain editor ----------
   await as('pgm','project-pdemo1');if(await has('[data-act="setNeg"][data-v="accepted"]')){await click('[data-act="setNeg"][data-v="accepted"]')}
   s=await ST();const solo=Object.values(s.projects).find(p=>!p.gid&&p.stage==='study');if(solo){await as('pgm','project-'+solo.id);await click('[data-act="startBudget"]');await btn('متابعة');await pg.waitForTimeout(500);ok(await sheetOpen()&&!(await has('#gbHead'))&&await has('#sheet footer button'),`${tag} a project outside a contract opens the plain budget editor`);await closeSheet()}else ok(true,`${tag} (no single project in study to check)`);

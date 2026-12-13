@@ -77,10 +77,13 @@ const PNG=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42
  await click('#sheet [data-act="addLine"][data-k="boq"]');await pg.fill('#sheet [data-k="boq.0.name"]','أعمال مدنية');await pg.fill('#sheet [data-k="boq.0.share"]','100');await btn('حفظ موازنات العقد');await pg.waitForTimeout(1200);s=await ST();
  ok(s.projects[ids[2]].stage==='budget'&&s.projects[ids[2]].budget.res.length===1&&near(s.projects[ids[2]].budget.res[0].cost,5000)&&s.projects[ids[1]].budget.res[0].name==='بند خاص بالمحطة 2','C after the fix project 3 is stored with its single line; project 2 unchanged');
 
- // ---- D. each budget goes to the general manager on its own
- await as('pgm','project-'+ids[0]);await click('[data-act="submitBudget"]');await pg.waitForTimeout(900);s=await ST();ok(s.projects[ids[0]].stage==='budget_review'&&s.projects[ids[1]].stage==='budget','D sending project 1 for approval leaves the others in preparation');
- await as('pgm','project-'+ids[1]);await click('[data-act="editBudget"]');ok(await pg.locator('#gbTabs button').count()===2,'D a budget sent for approval leaves the shared screen');await closeSheet();
- await as('eng1','project-'+ids[1]);ok(!(await has('[data-act="editBudget"]')),'D a site engineer has no budget editing');
+ // ---- D. the budgets of the contract go to the general manager together, and he decides once
+ await as('pgm','project-'+ids[0]);await click('[data-act="submitBudget"]');ok(await pg.locator('#gbSend tbody tr').count()===3,'D sending opens one sheet for the three projects');await btn('إرسال 3 مشاريع للمدير العام');await pg.waitForTimeout(1200);s=await ST();
+ ok(ids.every(id=>s.projects[id].stage==='budget_review')&&new Set(ids.map(id=>s.projects[id].budget.batch)).size===1,'D the three budgets are stored as one submission waiting for the general manager');
+ await as('gm','project-'+ids[1]);await click('[data-act="reviewGroupBudget"]');ok(await pg.locator('#gbrTabs button').count()===3&&await pg.locator('#gbrBody table.gbro tbody tr').count()>3,'D the general manager reviews the three budgets in one screen, each with its table');
+ await pg.locator('#sheet [data-k="ret.'+ids[2]+'"]').count();await click('#gbrTabs button[data-id="'+ids[2]+'"]');await pg.locator('#sheet [data-k="ret.'+ids[2]+'"]').check();await pg.fill('#sheet [data-k="notes.'+ids[2]+'"]','راجع بند الأعمال المدنية');await btn('اعتماد وإصدار عرض السعر');await pg.waitForTimeout(1500);s=await ST();
+ ok(s.projects[ids[0]].stage==='quote'&&s.projects[ids[1]].stage==='quote'&&s.projects[ids[2]].stage==='budget'&&s.projects[ids[2]].budget.status==='returned'&&s.projects[ids[0]].quote.no!==s.projects[ids[1]].quote.no,'D one decision: two approved with their quotations, the third returned for changes');
+ await as('eng1','project-'+ids[1]);ok(!(await has('[data-act="editBudget"]'))&&!(await has('[data-act="submitBudget"]')),'D a site engineer has no budget editing');
 
  ok(!errs.length,'no page errors '+errs.slice(0,4).join(' || '));
  await b.close();try{srv.kill()}catch(e){}console.log('TOTAL',n,'FAILS',fails);if(fails)process.exitCode=1})().catch(e=>{console.error(e);process.exit(1)});

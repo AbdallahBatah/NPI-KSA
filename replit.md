@@ -406,3 +406,21 @@ edit or removal of a stored reversal. Tests: `tests/t23.js`, `tests/t23-server.b
 The projects screen has «مشروع جديد»: the client is chosen from the saved clients and the project starts at the study
 stage. The clients screen has the same button on every client and inside the client's card. Prospects are still
 registered from the pipeline screen. Test: `tests/t24.js`.
+
+## One submission and one review for the budgets of a multi-project contract (13 December 2026)
+
+- The budget tab of every project of a contract shows «موازنات العقد»: each project's stage, budget status, cost,
+  contract value and margin, with the contract total. A project in a budget stage opens on that tab.
+- The projects manager sends the budgets of all the projects still in preparation together, and only when every one
+  is complete. The general manager gets one task and one review screen with a tab and a budget table per project, and
+  decides once: approve all, return all, or approve the rest while returning chosen projects with notes.
+- A returned project, or one added later, is sent and approved on its own. A new project for a client who already has
+  a multi-project contract asks: join that contract (annex if it is approved) or start a new contract.
+- Tests: `tests/t25.js`, `tests/t22.js`, `tests/t22-server.browser.js`.
+
+## Every list and report as a PDF with a QR stamp (13 December 2026)
+
+The export menu of every list has «PDF مع رمز QR»: the rows on screen (search and filters), the filters written under
+the title, a totals row for amount columns, and the document's QR stamp with a serial number. The expected cash flows
+and the statistics dashboard export to Excel and PDF as well. Lists above 1,200 rows are exported to Excel instead.
+Test: `tests/t26.js`.
