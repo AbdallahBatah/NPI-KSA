@@ -468,3 +468,10 @@ can still name other roles for the step; a matrix saved before this date falls b
   again; a refund is cash going back. This feeds «المحصّل», the monthly collection chart and the statistics.
 - The expected cash flows show, for every upcoming payment, what is already paid on account and the net expected
   (the project's share first, then the client's free balance), on screen and in the Excel/PDF export.
+
+## Materials issued by the warehouse and waiting for confirmation on the site (13 December 2026)
+
+An issue note moves the materials into the project's stock only when their receipt is confirmed on the site. The
+project's materials tab now shows a notice with every issue note still waiting, who must confirm it, and a column
+«في الطريق» in the materials table. The receipt is confirmed by the project's engineer or by the projects manager.
+Tests: `tests/t28.js`, `tests/t28-server.browser.js`.
