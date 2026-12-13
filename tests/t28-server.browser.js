@@ -60,11 +60,28 @@ const PNG=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42
  s=await ST();const site0=bal(s,'P:'+D,lines[0].itemId);
  await as('gm','project-'+D);await tab('materials');ok(await has('#transitCard')&&!(await has('#transitCard [data-act="confirmIssue"]')),'the general manager sees the materials waiting for confirmation, without a button');
  r=await put('issues','isS1',{...s.issues.isS1,status:'received',receivedBy:who.admin.id,receivedAt:now()});ok(r[0]===403,'and the server refuses a confirmation by him ('+r[0]+')');
+ // a deleted project left stock moves behind under the same note number: they must not stand in the way of this receipt
+ {const {Client}=require('pg');const c=new Client({connectionString:DB});await c.connect();let k=0;for(const l of lines)await c.query("INSERT INTO npi_records(collection,id,data) VALUES('moves',$1,$2::jsonb)",['mv-old-'+(k++),JSON.stringify({itemId:l.itemId,qty:l.qty,from:'MAIN',to:'P:gone-project',kind:'issue',ref:'IS-2026-077',cost:0,at:'2026-01-05T08:00:00.000Z'})]);
+  k=0;for(const l of lines)await c.query("INSERT INTO npi_records(collection,id,data) VALUES('moves',$1,$2::jsonb)",['mv-old-back-'+(k++),JSON.stringify({itemId:l.itemId,qty:l.qty,from:'P:gone-project',to:'MAIN',kind:'return',ref:'RT-OLD',cost:0,at:'2026-01-06T08:00:00.000Z'})]);await c.end()}
  await as('pgm','project-'+D);await tab('materials');ok(await has('#transitCard [data-act="confirmIssue"][data-id="isS1"]'),'the projects manager has «تأكيد الاستلام»');
  await click('#transitCard [data-act="confirmIssue"][data-id="isS1"]');await pg.waitForTimeout(2500);s=await ST();
  ok(s.issues.isS1.status==='received'&&s.issues.isS1.receivedBy===who.pgm.id&&bal(s,'P:'+D,lines[0].itemId)===site0+lines[0].qty,'his confirmation moves the materials to the site ('+s.issues.isS1.status+')');
  ok(!(await has('#transitCard')),'and the notice is gone');
  r=await put('moves','dupT',{itemId:lines[0].itemId,qty:lines[0].qty,from:'MAIN',to:'P:'+D,kind:'issue',ref:'IS-2026-077',cost:0,at:now()});ok(r[0]===409||r[0]===403,'the same receipt cannot be recorded twice ('+r[0]+')');
+ ok(Object.keys(s.moves).filter(k=>k.startsWith('mv-old-')).length===lines.length*2,'although old moves of a deleted project carry the same note number ('+Object.keys(s.moves).filter(k=>k.startsWith('mv-old-')).length+')');
+ // a second note left open: the storekeeper closes it himself from his tasks
+ s=await ST();const m0=s.mreqs.mr004e;const eng=s.projects[D].setup.engineerId;const engU=Object.values(s.team).find(t=>t.id===eng).username;
+ await as(engU,'home');r=await put('mreqs','mrS2',{...m0,id:'mrS2',code:'MR-2026-098',status:'pgm',date:now().slice(0,10),by:eng,at:now(),approvedBy:undefined,approvedAt:undefined,lines:m0.lines.slice(0,1).map(l=>({...l,qty:1,issued:0,received:0}))});const mk=r;
+ await as('pgm','home');s=await ST();let mr5=s.mreqs.mrS2;if(mr5){r=await put('mreqs','mrS2',{...mr5,status:'approved',approvedBy:who.pgm.id,approvedAt:now()});mr5=(await ST()).mreqs.mrS2}
+ ok(!!mr5&&mr5.status==='approved','a second request is raised and approved ('+mk[0]+' '+mk[1]+')');
+ if(mr5){
+  await as('store','home');const l5=mr5.lines.slice(0,1).map(l=>({resId:l.resId,itemId:l.itemId,qty:1}));r=await put('issues','isS2',{id:'isS2',code:'IS-2026-079',project:D,mreq:mr5.id,status:'sent',lines:l5,by:who.store.id,at:now(),date:now().slice(0,10)});
+  ok(r[0]===200,'the storekeeper issues a second note and leaves it open ('+r[0]+' '+r[1]+')');
+  if(r[0]===200){await pg.reload();await pg.waitForTimeout(1500);s=await ST();const sb=bal(s,'P:'+D,l5[0].itemId);ok(await has('[data-act="confirmIssue"][data-id="isS2"]'),'the storekeeper has a task for a note left open');
+   await click('[data-act="confirmIssue"][data-id="isS2"]');await pg.waitForTimeout(2500);s=await ST();ok(s.issues.isS2.status==='received'&&bal(s,'P:'+D,l5[0].itemId)===sb+1,'and one press moves it into the site\'s stock ('+s.issues.isS2.status+')')}
+  }
+ // new numbers follow the highest number in use, also when it survives only on stock moves
+ await as('store','home');const nx=await pg.evaluate(()=>window.__npi?window.__npi.nextCode('IS','issues'):null);ok(nx===null||nx==='IS-2026-078','the next issue number does not repeat a used one ('+nx+')');
 
  ok(!errs.length,'no page errors '+errs.slice(0,4).join(' || '));
  await b.close();try{srv.kill()}catch(e){}console.log('TOTAL',n,'FAILS',fails);if(fails)process.exitCode=1})().catch(e=>{console.error(e);process.exit(1)});

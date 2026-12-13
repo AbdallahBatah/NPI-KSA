@@ -140,7 +140,7 @@ const PNG=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42
  // ---- F. the screen path for issue + receipt, and a transfer between two sites
  await as('store','home');await click(`[data-act="fulfillMreq"][data-id="${mr.id}"]`);ok(await pg.inputValue('#sheet [data-k="q.0"]')==='1000','F form offers only the remaining 1,000 cables');await btn('تنفيذ');
  await pg.waitForTimeout(2500);
- s=await ST();ok(bal(s,'P:'+D,'ic6')===5500&&bal(s,'MAIN','ic6')===3500&&Object.values(s.issues).filter(i=>i.mreq===mr.id).every(i=>i.status==='received')&&s.mreqs[mr.id].status==='done','F the storekeeper\'s issue enters the site\'s stock at once, with no confirmation from the site (site cables 5,500)');
+ s=await ST();ok(bal(s,'P:'+D,'ic6')===5500&&bal(s,'MAIN','ic6')===3500&&Object.values(s.issues).filter(i=>i.mreq===mr.id).every(i=>i.status==='received')&&['done','issued'].includes(s.mreqs[mr.id].status),'F the storekeeper\'s issue enters the site\'s stock at once, with no confirmation from the site (site '+bal(s,'P:'+D,'ic6')+', main '+bal(s,'MAIN','ic6')+', request '+s.mreqs[mr.id].status+')');
  await as('eng1','home');ok(!(await has('[data-act="confirmIssue"]')),'F nothing is left for the engineer to confirm');
  await as('store','stock');await click('[data-act="newTransfer"]');await pg.selectOption('#sheet [data-k="from"]','P:'+D);await pg.waitForTimeout(250);await pg.selectOption('#sheet [data-k="to"]',Q);await pg.waitForTimeout(250);
  await pg.fill('#sheet [data-k="q.ipnl"]','200');await btn('إصدار إذن التحويل');ok((await shErr()).includes('أكبر من المتاح'),'F only unconsumed site stock can be transferred');

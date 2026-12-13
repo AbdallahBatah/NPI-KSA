@@ -273,3 +273,10 @@ When the storekeeper issues an approved material request, the materials enter th
 note is closed as received in the same step and the request shows what was received. No confirmation from the site is
 needed. A transfer between two sites, and any issue note left open from before, still waits for a confirmation by the
 receiving project's engineer or the projects manager. Tests: `tests/t15.js`, `tests/t15-server.browser.js`.
+
+A note left open from before can also be closed by the storekeeper from his tasks («إدخال للموقع»), for issues from the
+main warehouse. Document numbers (IS, MR, RT, GRN, PR, …) follow the highest number in use, including numbers that
+survive only on stock moves of a deleted project, so a number is never given twice. The server matches a receipt to the
+open note addressed to the same site and counts only that note's own moves; earlier, moves left by a deleted project
+under the same number made the server answer that the receipt was already recorded. Tests: `tests/t28.js`,
+`tests/t28-server.browser.js`.
