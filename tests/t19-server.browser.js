@@ -82,8 +82,8 @@ const PNG=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42
  await pg.waitForTimeout(1800);const n1=inbox().length;
  await as('pgm','home');await click('#myTasks [data-act="reviewMreq"][data-id="mr004e"]');await btn('اعتماد');ok(await waitMail(n1+1),'B the projects manager approves a material request: a message is sent');
  m=inbox().slice(n1).find(x=>x.body.to[0]===MAILS.store);ok(m&&m.body.html.includes('MR-')&&m.body.html.includes(seed.projects.pdemo4.name.slice(0,12)),'B the storekeeper is told to prepare the materials, with the project name ('+(m&&m.body.subject)+')');
- ok(!inbox().slice(n1).some(x=>x.body.to[0]===MAILS.admin),'B the approver himself gets nothing');
- await pg.waitForTimeout(1800);const n2=inbox().length;await pg.reload();await pg.waitForTimeout(2500);ok(inbox().length===n2,'B reloading or browsing sends nothing');
+ ok(!inbox().slice(n1).some(x=>x.body.to[0]===MAILS.pgm),'B the approver himself gets nothing');
+ await as('gm','home');await pg.waitForTimeout(2500);const n2=inbox().length;await pg.reload();await pg.waitForTimeout(2500);ok(inbox().length===n2,'B reloading or browsing sends nothing');
 
  // ---- C. the server decides who is written to
  const it={to:who.pgm.id,key:'test|k1',pj:'مشروع <b>تجربة</b>',title:'عنوان <script>alert(1)</script>',sub:'تفاصيل',go:'project-pdemo4'};

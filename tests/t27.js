@@ -90,8 +90,16 @@ const near=(a,b,e=0.05)=>Math.abs(Number(a)-Number(b))<=e;
   ok(!!adv&&adv.status==='paid'&&adv.payments.every(p=>p.oa)&&near(adv.payments.reduce((t,p)=>t+p.amount,0),adv.total)&&s.projects.pset.setup.advanceReceived===true,`${tag} G the advance claim is settled in full from the payments on account`);
   ok(near(await npi(`(n,p)=>n.oaAvail(p)`,'pset'),500000-adv.total),`${tag} G what is left stays available for the project (${Math.round(500000-adv.total)})`);
 
+  // ---------- G2. from inside a project: the button, and the amount goes to that project ----------
+  await as('finance','project-pdemo3');ok(await has('[data-act="oaNew"][data-project="pdemo3"]'),`${tag} G2 a project before its contract has «دفعة على الحساب» for finance`);
+  await click('[data-act="oaNew"][data-project="pdemo3"]');ok(await pg.inputValue('#sheet [data-k="clientId"]')==='cdemo3'&&(await pg.locator('#sheet').innerText()).includes('دفعة على الحساب —'),`${tag} G2 it opens for the project's client`);
+  await fill('amount','25000');await pg.waitForTimeout(250);ok(await pg.inputValue('#sheet [data-k="al.pdemo3"]')==='25000',`${tag} G2 the amount is put on that project`);await btn('حفظ الدفعة');s=await ST();y=pays(s).find(z=>z.clientId==='cdemo3');
+  ok(!!y&&y.alloc.length===1&&y.alloc[0].project==='pdemo3'&&near(y.alloc[0].amount,25000)&&near(await npi(`(n,p)=>n.oaAvail(p)`,'pdemo3'),25000),`${tag} G2 saved for the project before any contract or claim`);
+  await as('pgm','project-pdemo3');ok(!(await has('[data-act="oaNew"]')),`${tag} G2 the projects manager has no such button`);
+  await as('finance','project-'+D);await click('[data-act="ptab"][data-k="claims"]');ok(await has('#oaProject [data-act="oaNew"]'),`${tag} G2 the project's payments tab has the button too`);
+
   // ---------- H. exports ----------
-  r=await npi(`n=>{const e=n.EXPORTS.oa();return{cols:e.cols.length,rows:e.rows.length}}`);ok(r.cols===10&&r.rows===3,`${tag} H the payments on account export (3 rows)`);
+  r=await npi(`n=>{const e=n.EXPORTS.oa();return{cols:e.cols.length,rows:e.rows.length}}`);ok(r.cols===10&&r.rows===4,`${tag} H the payments on account export (4 rows)`);
   await as('finance','finance');await ftab('oa');ok(await pg.locator('.toolbar details.dd [data-f="pdf"]').count()===1,`${tag} H with PDF in the export menu`);
   ok(!errs.length,`${tag} no page errors ${errs.slice(0,4).join(' || ')}`);
   await ctx.close();
