@@ -682,7 +682,7 @@ const P=id=>S.projects[id];
 const item=id=>S.items[id];
 const supplier=id=>S.suppliers[id];
 const loc=p=>'P:'+p;
-const locName=l=>l==='MAIN'?'المستودع الرئيسي':l==='SUP'?'المورد':l==='ADJ'?'تسوية جرد':l==='SALE'?'بيع لجهة خارجية':l?.startsWith('P:')?('موقع: '+(P(l.slice(2))?.name||'مشروع')):'—';
+const locName=l=>l==='MAIN'?'المستودع الرئيسي':l==='SUP'?'المورد':l==='ADJ'?'تسوية جرد':l==='SALE'?'بيع لجهة خارجية':l?.startsWith('P:')?('موقع: '+(P(l.slice(2))?.name||(S.meta?.deletedProjects?.[l.slice(2)]?S.meta.deletedProjects[l.slice(2)].name+' (محذوف)':'مشروع'))):'—';
 function nextCode(prefix,col){prefix=pfx(prefix);const y=new Date().getFullYear();const n=L(col).filter(x=>(x.code||'').startsWith(prefix+'-'+y)).length+1;return `${prefix}-${y}-${String(n).padStart(3,'0')}`}
 function plog(p,text,m){p.log=p.log||[];p.log.unshift({t:nowISO(),by:ME?.name||'',text,...(m?{m:1}:{})});if(p.log.length>150)p.log.length=150}
 function bCost(p){const r=p.budget?.res||[];const by={material:0,labor:0,equipment:0,indirect:0};r.forEach(x=>{if(x.excluded)return;by[x.cat]=(by[x.cat]||0)+bQty(p,x)*N(x.cost)});return{by,total:by.material+by.labor+by.equipment+by.indirect}}
@@ -1285,7 +1285,7 @@ function projectView(id){
   const body={overview:pOverview,budget:pBudget,quote:pQuote,contract:pContract,plan:pPlan,exec:pExec,labor:pLabor,materials:pMaterials,cost:pCost,claims:pClaims,handover:pHandover,docs:pDocs}[ptab](p);
   const steps=STAGES.filter(s=>s[0]!=='closed'||true);
   return `<div class="crumb"><a href="#${SIDX[p.stage]<SIDX.setup||p.stage==='lost'?'pipeline':'projects'}">${SIDX[p.stage]<SIDX.setup?'العملاء والفرص':'المشاريع'}</a> / ${esc(p.code||'')}</div>
-  <div class="ph"><div style="min-width:0"><h1>${esc(p.name)}${demoTag(p)}</h1><div class="sub">${esc(p.client?.name)} • ${esc(clientPlace(p.client))} ${p.study?.kw?`• ${fmt(p.study.kw,2)} كيلو وات • ${fmt(p.study.panels)} لوح`:''}</div></div><div class="acts">${stagePill(p)}</div></div>
+  <div class="ph"><div style="min-width:0"><h1>${esc(p.name)}${demoTag(p)}</h1><div class="sub">${esc(p.client?.name)} • ${esc(clientPlace(p.client))} ${p.study?.kw?`• ${fmt(p.study.kw,2)} كيلو وات • ${fmt(p.study.panels)} لوح`:''}</div></div><div class="acts">${stagePill(p)}${canPurge()?`<button class="btn ghost sm" data-act="purgeProject" data-id="${p.id}">حذف المشروع</button>`:''}</div></div>
   ${p.stage!=='lost'?`<div class="card" style="padding:12px 14px;margin-bottom:16px"><div class="steps">${steps.map((s,i)=>`<div class="step ${i<si?'done':i===si?'cur':''}"><i></i><span>${s[1]}</span></div>`).join('')}</div></div>`:''}
   ${nextActions(p)}
   <div class="tabs" role="tablist">${tabs.map(([k,t])=>`<button class="${ptab===k?'on':''}" data-act="ptab" data-k="${k}">${t}</button>`).join('')}</div>
@@ -3486,8 +3486,51 @@ function archSheet(list,fname){const plan=archPlan(list);const T=k=>sum(plan.fil
       let code=r.ex?.code;if(!code){seq[r.x.year]=(seq[r.x.year]||0)+1;code=`ARC-${r.x.year}-${String(seq[r.x.year]).padStart(3,'0')}`}
       await put('projects',r.ex?.id||uid(),archRecord(r.x,r.ex,cid,code));done++}}catch(e){return shErr(`توقف الاستيراد بعد ${done} من ${todo.length}: ${esc(e.message||'خطأ')}. أعد المحاولة بالملف نفسه؛ ما استُورد لن يتكرر.`)}
     pfilter='arch';go('projects');return`تم استيراد ${done} مشروع إلى الأرشيف`}}]})}
+/* ------ deleting a project (administrators; archived projects have their own simple delete) ------
+   The sheet lists what is tied to the project. The administrator chooses to delete its invoices and vouchers and what
+   happens to the materials on its site (back to the main warehouse, or written off as used). On the company server
+   the whole deletion is one transaction (POST /api/projects/purge); in the preview modes it is done here. */
+const canPurge=()=>perm('admin.org')&&perm('projects.all');
+const PURGE_LINKED=['claims','costs','mreqs','issues','returns','dlogs','overruns','ftasks','approvals'];
+function purgeScan(pid){const by=c=>L(c).filter(x=>x.project===pid);const o={};PURGE_LINKED.forEach(c=>o[c]=by(c));const place=loc(pid);
+  const b={};L('moves').forEach(m=>{const q=N(m.qty);if(m.to===place){const x=b[m.itemId]||(b[m.itemId]={qty:0,inQ:0,inV:0});x.qty+=q;x.inQ+=q;x.inV+=q*N(m.cost)}if(m.from===place){const x=b[m.itemId]||(b[m.itemId]={qty:0,inQ:0,inV:0});x.qty-=q}});
+  o.stock=Object.entries(b).map(([itemId,x])=>({itemId,qty:r2(x.qty),cost:x.inQ>0?r2(x.inV/x.inQ):0})).filter(x=>x.qty>0);o.stockValue=r2(sum(o.stock,x=>x.qty*x.cost));
+  const prs=by('prs');o.prsDel=prs.filter(x=>!x.poNo);o.pos=prs.filter(x=>x.poNo);o.grns=by('grns');
+  o.out=L('issues').filter(i=>i.from===place&&i.status==='sent'&&i.project!==pid); // transfers on their way from this site to another project
+  o.billed=r2(sum(o.claims,c=>N(c.total)));o.collected=r2(sum(o.claims,c=>sum(c.payments||[],x=>N(x.amount))));o.receipts=sum(o.claims,c=>(c.payments||[]).length);o.spent=r2(sum(o.costs,c=>N(c.amount)));
+  o.docs=o.claims.length+o.costs.length;return o}
+async function purgeLocal(p,sc,toMain){const place=loc(p.id);const ref=`حذف المشروع ${p.code||''}`.trim();const ex={id:p.id,code:p.code||'',name:p.name};
+  for(const s of sc.stock)await put('moves','purge-'+uid(),{itemId:s.itemId,qty:s.qty,from:place,to:toMain?'MAIN':'ADJ',kind:toMain?'return':'adj',ref,cost:s.cost,at:nowISO(),by:ME.id,purge:p.id});
+  for(const c of PURGE_LINKED)for(const x of sc[c])await del(c,x.id);
+  for(const x of sc.out){if(toMain){const n={...clone(x),from:'MAIN'};delete n.id;await put('issues',x.id,n)}else await del('issues',x.id)}
+  for(const x of sc.prsDel)await del('prs',x.id);
+  for(const x of sc.pos){const n={...clone(x),project:'',exProject:ex};if(n.place===place)n.place='MAIN';delete n.id;await put('prs',x.id,n)}
+  for(const x of sc.grns){const n={...clone(x),project:'',exProject:ex};delete n.id;await put('grns',x.id,n)}
+  await put('meta','deletedProjects',{...(S.meta?.deletedProjects||{}),[p.id]:{code:p.code||'',name:p.name,client:p.client?.name||'',stage:p.stage||'',at:nowISO(),by:ME.id,byName:ME.name,materials:toMain?'returned':'written-off'}});
+  await del('projects',p.id)}
+function purgeBackup(p,sc){const pack={format:'npi-project-backup-1',savedAt:nowISO(),savedBy:ME.name,project:{...clone(p)},moves:L('moves').filter(m=>m.to===loc(p.id)||m.from===loc(p.id)),prs:[...sc.prsDel,...sc.pos],grns:sc.grns};PURGE_LINKED.forEach(c=>pack[c]=sc[c]);
+  return saveFile(`نسخة-مشروع-محذوف-${p.code||p.id}.json`,new Blob([JSON.stringify(pack,null,1)],{type:'application/json'}))}
+A.purgeProject=d=>{const p=P(d.id);if(!p||p.arch||!canPurge())return toast('لا تملك صلاحية حذف هذا المشروع');const sc=purgeScan(p.id);const row=(l,n,x)=>n?`<tr><td>${l}</td><td class="n">${n}</td><td>${x||''}</td></tr>`:'';
+  const others=[['طلبات المواد',sc.mreqs.length],['إشعارات صرف المواد',sc.issues.length],['مرتجعات المواد',sc.returns.length],['اليوميات وسجلات التنفيذ',sc.dlogs.length],['طلبات التجاوز',sc.overruns.length],['روابط موافقة العميل',sc.approvals.length],['مهام المتابعة',sc.ftasks.length],['طلبات شراء لم تصدر كأمر شراء',sc.prsDel.length]];
+  openSheet({title:'حذف المشروع نهائياً',wide:true,draft:{docs:false,mat:'',backup:true,code:''},body:x=>`<div class="alert bad"><span>${IC.alert}</span><div>سيُحذف «<b>${esc(p.name)}</b>» (${esc(p.code||'')}) وكل ما يرتبط به من النظام. <b>لا يمكن التراجع عن الحذف.</b></div></div>
+   <div class="tw"><table id="purgeList" style="min-width:520px"><thead><tr><th>المرتبط بالمشروع</th><th class="n">العدد</th><th>ماذا يحدث له</th></tr></thead><tbody>
+   ${row('فواتير ومستخلصات العميل',sc.claims.length,`تُحذف${money()&&sc.billed?` — قيمتها ${sarT(sc.billed)}`:''}`)}${row('سندات القبض (تحصيلات)',sc.receipts,`تُحذف${money()&&sc.collected?` — محصّل ${sarT(sc.collected)}`:''}`)}${row('سندات المصروف',sc.costs.length,`تُحذف${money()&&sc.spent?` — ${sarT(sc.spent)}`:''}`)}
+   ${row('أصناف مواد في موقع المشروع',sc.stock.length,`حسب اختيارك أدناه${money()&&sc.stockValue?` — قيمتها ${sar(sc.stockValue)}`:''}`)}${others.map(([l,n])=>row(l,n,'تُحذف')).join('')}
+   ${row('تحويلات مواد في الطريق من هذا الموقع إلى مشروع آخر',sc.out.length,'تُصرف من المستودع الرئيسي إن أُعيدت المواد، وتُلغى إن شُطبت')}${row('أوامر شراء صادرة',sc.pos.length,'تبقى مع استلاماتها ومدفوعات المورد، وتُفصل عن المشروع')}
+   <tr><td>بيانات المشروع (الموازنة، العرض، العقد، الخطة)</td><td class="n">1</td><td>تُحذف</td></tr></tbody></table></div>
+   ${sc.docs?`<label class="check" style="margin-top:12px"><input type="checkbox" data-k="docs" ${x.docs?'checked':''}> <b>حذف كل الفواتير والمستخلصات وسندات القبض وسندات المصروف المرتبطة بالمشروع</b> (${sc.claims.length+sc.receipts+sc.costs.length})</label>`:''}
+   ${sc.stock.length?`<div class="card" id="purgeMat" style="padding:12px;box-shadow:none;margin-top:12px"><b>مواد موقع المشروع (${sc.stock.length} صنف)</b><div class="hint" style="margin:4px 0 8px">${sc.stock.slice(0,6).map(s=>`${esc(item(s.itemId)?.name||s.itemId)}: ${fmt(s.qty,s.qty%1?2:0)}`).join(' • ')}${sc.stock.length>6?' …':''}</div>
+     <label class="check"><input type="radio" name="purgeMat" data-k="mat" value="main" ${x.mat==='main'?'checked':''}> <b>إرجاع المواد إلى المستودع الرئيسي</b></label>
+     <label class="check" style="margin-top:6px"><input type="radio" name="purgeMat" data-k="mat" value="adj" ${x.mat==='adj'?'checked':''}> المواد استُهلكت فعلاً في الموقع: تُشطب ولا تعود إلى المستودع</label></div>`:''}
+   <label class="check" style="margin-top:12px"><input type="checkbox" data-k="backup" ${x.backup?'checked':''}> تنزيل نسخة من بيانات المشروع المحذوفة (ملف JSON) قبل الحذف</label>
+   <div class="fg" style="margin-top:12px">${fld(`للتأكيد اكتب رقم المشروع: ${p.code||''}`,'code',x,{full:true,ph:p.code||''})}</div>`,
+  actions:[{label:'حذف المشروع نهائياً',cls:'bad',fn:async x=>{if(sc.docs&&!x.docs)return shErr('للمشروع فواتير أو سندات. اختر حذفها مع المشروع، أو ألغِ الحذف.');if(sc.stock.length&&!['main','adj'].includes(x.mat))return shErr('اختر ما يحدث لمواد موقع المشروع: إرجاعها إلى المستودع أو شطبها.');
+    if(String(x.code||'').trim()!==String(p.code||''))return shErr('رقم المشروع المكتوب للتأكيد غير مطابق.');const toMain=x.mat!=='adj';
+    if(x.backup)await purgeBackup(p,sc);
+    try{if(MODE==='server'){await api('/api/projects/purge',{method:'POST',body:JSON.stringify({id:p.id,code:x.code.trim(),returnMaterials:toMain})});await refreshServerStore()}else await purgeLocal(p,sc,toMain)}catch(e){return shErr(esc(e.message||'تعذّر الحذف'))}
+    go('projects');return sc.stock.length?(toMain?`حُذف المشروع وأُعيدت مواده (${sc.stock.length} صنف) إلى المستودع`:'حُذف المشروع وشُطبت مواد موقعه'):'حُذف المشروع وكل ما يرتبط به'}}]})};
 /* ------ boot ------ */
-if(location.protocol==='file:'||E2E_MODE)window.__npi={archParse,archCost,isArch,mailSnap,tasksOf,allTasks,grp,gTotals,projDue,cset,poPay,termsText,statsData,qrMatrix,projectTrail,signersOf,docStamp,stampText,lineCode,cTotals,tasks,isSeen,resLink,unitCost,DOCS,toPdfBlob,pdfFonts,EXPORTS,makeXlsx,makeCsv,readXlsx,readCsv,qTotals,P,costLines,actualCost,bCost,progressAt,payStatement,contractTokens,siteBal,workRoom,receiptList};
+if(location.protocol==='file:'||E2E_MODE)window.__npi={purgeScan,bal,loc,locName,archParse,archCost,isArch,mailSnap,tasksOf,allTasks,grp,gTotals,projDue,cset,poPay,termsText,statsData,qrMatrix,projectTrail,signersOf,docStamp,stampText,lineCode,cTotals,tasks,isSeen,resLink,unitCost,DOCS,toPdfBlob,pdfFonts,EXPORTS,makeXlsx,makeCsv,readXlsx,readCsv,qTotals,P,costLines,actualCost,bCost,progressAt,payStatement,contractTokens,siteBal,workRoom,receiptList};
 readRoute();
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&SH)closeSheet()});
 initStore();

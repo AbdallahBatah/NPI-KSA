@@ -351,3 +351,27 @@ and browser executable assumptions before they can run on Replit.
   select «المشاريع الحالية / الأرشيف / الحالية والأرشيف» (`reports.sc`) changes the scope. The projects list has
   an «الأرشيف» chip; archive contract values are shown before VAT. The home page and finance tabs leave the
   archive out.
+
+## Deleting a project (13 December 2026)
+
+- **Who.** `admin.org` + `projects.all` (general manager, administrator). Button «حذف المشروع» on the page of a
+  project that is not archived; archived projects keep their own simple delete.
+- **Screen.** Lists what is tied to the project and what happens to each. The administrator must choose to delete
+  the invoices and vouchers (when there are any), choose what happens to the materials on the site (back to the
+  main warehouse, or written off as really used), and type the project number. A JSON copy of the deleted data can
+  be downloaded first.
+- **What happens** (`POST /api/projects/purge {id, code, returnMaterials}`, one database transaction; the preview
+  modes do the same in the browser):
+  - deleted: client invoices with their receipts (`claims`), expense vouchers (`costs`), `mreqs`, `issues`,
+    `returns`, `dlogs`, `overruns`, `approvals`, `ftasks`, purchase requests not yet ordered, the project's QR
+    stamps, and the project itself;
+  - kept and detached (`project: ""`, `exProject: {id, code, name}`): purchase orders, their receipts and the
+    supplier payments. The company still deals with the supplier and holds the materials;
+  - stock: nothing is removed from the ledger. For every item the site still holds, one closing movement is added
+    from `P:<id>` to `MAIN` (`kind: "return"`) or to `ADJ` (`kind: "adj"`), `ref: "حذف المشروع <code>"`,
+    `purge: <id>`. A transfer still on its way from the site to another project is issued from `MAIN` instead
+    (or cancelled with a write-off);
+  - `meta/deletedProjects[<id>]` keeps code, name, client, who and when, for the stock history («موقع: … (محذوف)»)
+    and an audit entry is written.
+- Movements at the site of a deleted project are sent to the browser as plain stock history (they no longer
+  belong to a project), so main-warehouse balances stay right for everyone.
