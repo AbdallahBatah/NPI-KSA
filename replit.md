@@ -458,3 +458,13 @@ can still name other roles for the step; a matrix saved before this date falls b
   arrived in full. A material that has not arrived is not consumed (it is when it arrives), so no site balance goes
   below zero. Server and screen apply the same rule.
 - Tests: `tests/t28.js`, `tests/t15.js`, `tests/t15-server.browser.js`.
+
+## Payments on account in the client's balance and the cash flows (13 December 2026)
+
+- What a client owes is shown after his payments on account: per project (the share earmarked for it), per contract
+  and in the client's card (gross, on account, net, and any credit balance).
+- Receivables on the dashboards are net of what clients still have on account (never below zero per client).
+- Cash received counts a payment on account on its own date; its later settlement against a claim is not counted
+  again; a refund is cash going back. This feeds «المحصّل», the monthly collection chart and the statistics.
+- The expected cash flows show, for every upcoming payment, what is already paid on account and the net expected
+  (the project's share first, then the client's free balance), on screen and in the Excel/PDF export.
