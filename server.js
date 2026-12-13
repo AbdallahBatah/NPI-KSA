@@ -16,10 +16,10 @@ const COLLECTIONS = [
 ];
 const PROJECT_STAGES = ["lead", "study", "budget", "budget_review", "quote", "contract_review", "setup", "planning", "execution", "handover_review", "close_review", "closed"];
 const DEFAULT_PERMS = {
-  gm: ["view.dashboard", "view.pipeline", "view.clients", "projects.all", "projects.create", "view.stock", "view.purchasing", "view.finance", "view.settings", "see.money", "clients.manage", "items.manage", "suppliers.manage", "templates.manage", "tasks.assign", "data.import", "data.export", "admin.users", "admin.roles", "admin.matrix", "admin.org", "admin.audit", "admin.demo", "sales.create", "sales.approve"],
-  admin: ["view.dashboard", "view.pipeline", "view.clients", "projects.all", "projects.create", "view.stock", "view.purchasing", "view.finance", "view.settings", "see.money", "clients.manage", "items.manage", "suppliers.manage", "templates.manage", "tasks.assign", "data.import", "data.export", "admin.users", "admin.roles", "admin.matrix", "admin.org", "admin.audit", "admin.demo", "sales.create", "sales.approve"],
+  gm: ["view.dashboard", "view.pipeline", "view.clients", "projects.all", "projects.create", "view.stock", "view.purchasing", "view.finance", "view.settings", "see.money", "clients.manage", "items.manage", "suppliers.manage", "templates.manage", "tasks.assign", "data.import", "data.export", "admin.users", "admin.roles", "admin.matrix", "admin.org", "admin.audit", "admin.demo", "sales.create", "sales.approve", "fin.reverse"],
+  admin: ["view.dashboard", "view.pipeline", "view.clients", "projects.all", "projects.create", "view.stock", "view.purchasing", "view.finance", "view.settings", "see.money", "clients.manage", "items.manage", "suppliers.manage", "templates.manage", "tasks.assign", "data.import", "data.export", "admin.users", "admin.roles", "admin.matrix", "admin.org", "admin.audit", "admin.demo", "sales.create", "sales.approve", "fin.reverse"],
   pgm: ["view.dashboard", "view.pipeline", "view.clients", "projects.all", "projects.create", "view.stock", "view.purchasing", "view.finance", "view.settings", "see.money", "clients.manage", "items.manage", "suppliers.manage", "templates.manage", "tasks.assign", "data.import", "data.export"],
-  fin: ["view.dashboard", "view.pipeline", "view.clients", "projects.all", "projects.create", "view.stock", "view.purchasing", "view.finance", "view.settings", "see.money", "clients.manage", "items.manage", "suppliers.manage", "data.import", "data.export", "sales.approve"],
+  fin: ["view.dashboard", "view.pipeline", "view.clients", "projects.all", "projects.create", "view.stock", "view.purchasing", "view.finance", "view.settings", "see.money", "clients.manage", "items.manage", "suppliers.manage", "data.import", "data.export", "sales.approve", "fin.reverse"],
   tech: ["view.pipeline", "view.clients", "projects.all", "view.stock", "view.purchasing", "see.money", "data.export"],
   eng: ["view.stock", "data.export"],
   store: ["view.stock", "view.purchasing", "items.manage", "data.import", "data.export", "sales.create"],
@@ -92,7 +92,7 @@ async function aiRelay(req, res, user) {
   }
   return send(res, 200, { content: Array.isArray(data.content) ? data.content : [], stop_reason: data.stop_reason || "end_turn" });
 }
-const PERMS_ADDED_V2 = ["projects.create", "sales.create", "sales.approve"];
+const PERMS_ADDED_V2 = ["projects.create", "sales.create", "sales.approve", "fin.reverse"];
 const ALL_PERMS_V1 = [...new Set(Object.values(DEFAULT_PERMS).flat())].filter(p => !PERMS_ADDED_V2.includes(p));
 const MONEY_FIELDS = /^(cost|price|amount|total|vat|creditLimit|rate|finNote|payTerms|margin|profit|paid|payment|payments|invoice|financial|sale|expense|retained|advance|contractValue|subtotal|grandTotal)$/i;
 
@@ -556,8 +556,72 @@ function canWriteSale(record, user, perms, existing, all) {
     if (record.invoiceNo || record.finBy || record.by !== existing.by || record.code !== existing.code) return false;
     return record.status === "cancelled" || (buyerOk && saleLinesOk(record.lines));
   }
-  if (SALE_ISSUED.includes(existing.status) && existing.status !== "paid") return canApprove && isSalePaymentOnly(existing, record);
+  if (SALE_ISSUED.includes(existing.status)) {
+    if (existing.status !== "paid" && canApprove && isSalePaymentOnly(existing, record)) return true;
+    // Reversing a receipt and returning sold materials belong to whoever holds "fin.reverse".
+    return perms.has("fin.reverse") && perms.has("see.money") && isSaleReversalOnly(existing, record);
+  }
   return false;
+}
+const saleReturned = sale => (Array.isArray(sale?.returns) ? sale.returns : []).reduce((t, r) => t + (Number(r?.total) || 0), 0);
+const saleNetTotal = sale => Math.round((Number(sale?.total || 0) - saleReturned(sale)) * 100) / 100;
+const salePaidTotal = sale => (Array.isArray(sale?.payments) ? sale.payments : []).reduce((t, p) => t + (Number(p?.amount) || 0), 0);
+const saleStatusOf = sale => saleNetTotal(sale) - salePaidTotal(sale) <= 0.01 ? "paid" : salePaidTotal(sale) > 0.005 ? "partial" : "invoiced";
+const saleReturnedQty = (sale, itemId) => (Array.isArray(sale?.returns) ? sale.returns : []).reduce((t, r) => t + (r?.lines || []).filter(l => l.itemId === itemId).reduce((a, l) => a + (Number(l.qty) || 0), 0), 0);
+// An issued sale may change in two more ways, both adding and never editing: a negative payment that reverses a
+// receipt (or hands back what was collected above the invoice after a return), and a return of sold quantities.
+function isSaleReversalOnly(existing, record) {
+  const rest = v => { const { payments, returns, status, id, ...other } = v || {}; return stableJson(other); };
+  if (rest(existing) !== rest(record)) return false;
+  const pBefore = Array.isArray(existing.payments) ? existing.payments : [];
+  const pAfter = Array.isArray(record.payments) ? record.payments : [];
+  const rBefore = Array.isArray(existing.returns) ? existing.returns : [];
+  const rAfter = Array.isArray(record.returns) ? record.returns : [];
+  if (pAfter.length < pBefore.length || pAfter.length > pBefore.length + 1 || rAfter.length < rBefore.length || rAfter.length > rBefore.length + 1) return false;
+  if (pAfter.length === pBefore.length && rAfter.length === rBefore.length) return false;
+  if (!pBefore.every((p, i) => stableJson(p) === stableJson(pAfter[i])) || !rBefore.every((r, i) => stableJson(r) === stableJson(rAfter[i]))) return false;
+  const reason = v => typeof v?.note === "string" && v.note.trim().length > 0 && typeof v?.code === "string" && v.code.trim().length > 0;
+  if (rAfter.length > rBefore.length) {
+    const ret = rAfter[rAfter.length - 1];
+    if (!ret || !reason(ret) || !validDay(ret.date) || ret.date > dayLimit() || !Array.isArray(ret.lines) || !ret.lines.length) return false;
+    let sub = 0;
+    for (const l of ret.lines) {
+      const sold = (existing.lines || []).find(x => x.itemId === l.itemId);
+      if (!sold || !(Number(l.qty) > 0) || !near(l.price, sold.price)) return false;
+      sub += Number(l.qty) * Number(l.price);
+    }
+    if ((existing.lines || []).some(l => saleReturnedQty(record, l.itemId) > Number(l.qty) + 1e-6)) return false;
+    sub = Math.round(sub * 100) / 100;
+    const vat = existing.taxType === "local" ? Math.round(sub * 0.15 * 100) / 100 : 0;
+    if (!near(ret.sub, sub) || !near(ret.total, sub + vat)) return false;
+  }
+  if (pAfter.length > pBefore.length) {
+    const pay = pAfter[pAfter.length - 1];
+    if (!(Number(pay?.amount) < 0) || !reason(pay.rev) || !validDay(pay.date) || pay.date > dayLimit()) return false;
+    if (pay.rev.ret) {
+      // handing back money with a return: never more than what was collected above the invoice after the return
+      if (rAfter.length === rBefore.length || salePaidTotal(record) < saleNetTotal(record) - 0.01) return false;
+    } else {
+      const of = pBefore[pay.rev.of];
+      if (!of || of.rev || !(Number(of.amount) > 0)) return false;
+      const reversed = pAfter.filter(p => p.rev && !p.rev.ret && p.rev.of === pay.rev.of).reduce((t, p) => t - Number(p.amount), 0);
+      if (reversed > Number(of.amount) + 0.01) return false;
+    }
+  }
+  if (salePaidTotal(record) < -0.01) return false;
+  return record.status === saleStatusOf(record);
+}
+// Quantities of a sales return come back to the main warehouse: one movement per returned line, never more than returned.
+function canWriteSaleReturnMove(record, existing, perms, all) {
+  if (existing || !perms.has("fin.reverse") || !perms.has("see.money")) return false;
+  const sale = all.sales?.[record.saleId];
+  if (!sale || !SALE_ISSUED.includes(sale.status) || record.ref !== sale.code) return false;
+  if (record.from !== "SALE" || record.to !== "MAIN") return false;
+  const qty = Number(record.qty);
+  if (!(qty > 0)) return false;
+  let back = 0;
+  for (const m of Object.values(all.moves || {})) if (m.kind === "sale_return" && m.saleId === sale.id && m.itemId === record.itemId) back += Number(m.qty) || 0;
+  return back + qty <= saleReturnedQty(sale, record.itemId) + 1e-6;
 }
 function sameSaleRequest(existing, record) {
   const key = v => stableJson({ code: v.code, by: v.by, buyer: v.buyer || null, lines: (v.lines || []).map(l => [l.itemId, Number(l.qty)]) });
@@ -571,8 +635,8 @@ function isSalePaymentOnly(existing, record) {
   if (!before.every((p, i) => stableJson(p) === stableJson(after[i]))) return false;
   const added = Number(after[after.length - 1]?.amount);
   const paid = after.reduce((t, p) => t + (Number(p.amount) || 0), 0);
-  if (!(added > 0) || paid > Number(existing.total) + 0.01) return false;
-  const expected = paid >= Number(existing.total) - 0.01 ? "paid" : "partial";
+  if (!(added > 0) || after[after.length - 1]?.rev || paid > saleNetTotal(existing) + 0.01) return false;
+  const expected = paid >= saleNetTotal(existing) - 0.01 ? "paid" : "partial";
   return record.status === expected && rest(existing) === rest(record);
 }
 // ---- Stock integrity. Permissions say WHO may write; these rules say whether the quantities still add up.
@@ -765,7 +829,9 @@ function recordRuleError(col, record, existing, all) {
     const asked = req ? (req.date || String(req.at || "").slice(0, 10)) : "";
     if (asked && record.date < asked) return "تاريخ الصرف لا يسبق تاريخ طلب المواد";
   }
-  if (col === "costs" && !existing) {
+  const reversal = reversalError(col, record, existing, all);
+  if (reversal) return reversal;
+  if (col === "costs" && !existing && !record.rev) {
     // An expense voucher is always booked on a line of the project budget (labour, equipment or indirect); materials go through the warehouse.
     const line = (all.projects?.[record.project]?.budget?.res || []).find(l => l.id === record.resId);
     if (!line || line.cat === "material" || line.excluded) return "سند المصروف يُسجَّل على بند من بنود موازنة المشروع";
@@ -801,6 +867,96 @@ function serialized(task) {
   const run = writeChain.then(task, task);
   writeChain = run.catch(() => {});
   return run;
+}
+// ---- Reversals and returns (13 December 2026). Nothing is deleted: a reversal is a mirrored entry with its own
+// number and a reason. These helpers tell whether a write carries one, so the permission "fin.reverse" is asked for.
+const listOf = v => (Array.isArray(v) ? v : []);
+function touchesReversal(col, record, existing) {
+  if (col === "costs" || col === "spay") return !!record.rev || num(record.amount) < 0 || !!existing?.rev;
+  if (col === "claims") {
+    const before = listOf(existing?.payments), after = listOf(record.payments);
+    return after.some((p, i) => (p?.rev || num(p?.amount) < 0) && stableJson(p) !== stableJson(before[i])) || before.some((p, i) => p?.rev && stableJson(p) !== stableJson(after[i]));
+  }
+  if (col === "grns") {
+    const before = listOf(existing?.invoice?.payments), after = listOf(record.invoice?.payments);
+    if (after.some((p, i) => (p?.rev || num(p?.amount) < 0) && stableJson(p) !== stableJson(before[i])) || before.some((p, i) => p?.rev && stableJson(p) !== stableJson(after[i]))) return true;
+    return stableJson(listOf(existing?.returns)) !== stableJson(listOf(record.returns));
+  }
+  return false;
+}
+const revReason = rev => typeof rev?.note === "string" && rev.note.trim().length > 0;
+function reversalError(col, record, existing, all) {
+  if (col === "costs" && !existing && (record.rev || num(record.amount) < 0)) {
+    const of = all.costs?.[record.rev?.of];
+    if (!of || of.rev || !(num(of.amount) > 0)) return "سند المصروف المراد عكسه غير موجود";
+    if (of.project !== record.project || (of.resId || "") !== (record.resId || "") || of.cat !== record.cat) return "قيد العكس لا يطابق سند المصروف الأصلي";
+    if (!(num(record.amount) < 0)) return "مبلغ العكس غير صحيح";
+    if (!revReason(record.rev)) return "اكتب سبب العكس";
+    if (!validDay(record.date) || record.date > dayLimit()) return "تاريخ العكس غير صحيح";
+    let reversed = -num(record.amount);
+    for (const c of Object.values(all.costs || {})) if (c.rev?.of === of.id && c.id !== record.id) reversed -= num(c.amount);
+    if (reversed > num(of.amount) + 0.01) return "المبلغ المعكوس يتجاوز مبلغ السند الأصلي";
+  }
+  if (col === "costs" && existing && (existing.rev || record.rev)) return "قيد العكس لا يُعدَّل";
+  if (col === "spay" && (record.rev || num(record.amount) < 0)) {
+    if (existing) return stableJson(existing) === stableJson(record) ? null : "قيد العكس لا يُعدَّل";
+    const of = all.spay?.[record.rev?.of];
+    if (!of || of.rev || of.status !== "paid" || !(num(of.amount) > 0)) return "سند الصرف المراد عكسه غير موجود";
+    if (of.supplierId !== record.supplierId || (of.poId || "") !== (record.poId || "") || (of.grnId || "") !== (record.grnId || "")) return "قيد العكس لا يطابق سند الصرف الأصلي";
+    if (!(num(record.amount) < 0) || record.status !== "paid") return "مبلغ العكس غير صحيح";
+    if (!revReason(record.rev)) return "اكتب سبب العكس";
+    let reversed = -num(record.amount);
+    for (const x of Object.values(all.spay || {})) if (x.rev?.of === of.id && x.id !== record.id) reversed -= num(x.amount);
+    if (reversed > num(of.amount) + 0.01) return "المبلغ المعكوس يتجاوز مبلغ السند الأصلي";
+  }
+  const payments = (before, after) => {
+    // entries are only added; a negative entry reverses one earlier receipt or payment and never more than its amount
+    if (after.length < before.length || !before.every((p, i) => stableJson(p) === stableJson(after[i]))) return before.some(p => p?.rev) || after.some(p => p?.rev) ? "قيود العكس لا تُعدَّل ولا تُحذف" : null;
+    for (const p of after.slice(before.length)) {
+      if (!p?.rev && !(num(p?.amount) < 0)) continue;
+      const of = after[p.rev?.of];
+      if (!(num(p.amount) < 0) || !of || of.rev || !(num(of.amount) > 0)) return "قيد العكس غير صحيح";
+      if (!revReason(p.rev)) return "اكتب سبب العكس";
+      const reversed = after.filter(x => x?.rev && x.rev.of === p.rev.of).reduce((t, x) => t - num(x.amount), 0);
+      if (reversed > num(of.amount) + 0.01) return "المبلغ المعكوس يتجاوز مبلغ السند الأصلي";
+    }
+    return null;
+  };
+  if (col === "claims" && existing) { const e = payments(listOf(existing.payments), listOf(record.payments)); if (e) return e; }
+  if (col === "grns" && existing) {
+    const e = payments(listOf(existing.invoice?.payments), listOf(record.invoice?.payments)); if (e) return e;
+    const before = listOf(existing.returns), after = listOf(record.returns);
+    if (stableJson(before) !== stableJson(after)) {
+      if (after.length !== before.length + 1 || !before.every((r, i) => stableJson(r) === stableJson(after[i]))) return "المردودات المسجلة لا تُعدَّل ولا تُحذف";
+      const ret = after[after.length - 1];
+      if (existing.status === "pgm") return "الاستلام لم يُعتمد بعد؛ لا يوجد رصيد لإرجاعه";
+      if (!revReason(ret) || !ret.code) return "اكتب سبب المردود";
+      if (!validDay(ret.date) || ret.date > dayLimit()) return "تاريخ المردود غير صحيح";
+      if (!Array.isArray(ret.lines) || !ret.lines.length) return "أدخل كمية المردود";
+      const need = {};
+      for (const l of ret.lines) {
+        const line = listOf(existing.lines)[l.li];
+        if (!line || line.itemId !== l.itemId || !(num(l.qty) > 0)) return "بنود المردود لا تطابق إشعار الاستلام";
+        const done = after.reduce((t, r) => t + listOf(r.lines).filter(x => x.li === l.li).reduce((a, x) => a + num(x.qty), 0), 0);
+        if (done > num(line.qty) + EPS) return `كمية المردود أكبر من المستلم: ${itemLabel(all, l.itemId)}`;
+        need[l.itemId] = (need[l.itemId] || 0) + num(l.qty);
+      }
+      const place = existing.place || "MAIN";
+      for (const [itemId, qty] of Object.entries(need)) {
+        const free = locBalance(all, place, itemId) - pendingOut(all, place, itemId) - (place.startsWith("P:") ? siteUsed(all, all.projects?.[place.slice(2)], itemId) : 0);
+        if (qty > free + EPS) return `الرصيد المتاح لا يكفي لإرجاع ${itemLabel(all, itemId)} للمورد (المتاح ${fmtQty(Math.max(0, free))})`;
+      }
+    }
+  }
+  if (col === "moves" && record.kind === "preturn") {
+    const grn = Object.values(all.grns || {}).find(g => g.code === record.ref);
+    if (!grn || record.to !== "SUP" || record.from !== (grn.place || "MAIN")) return "حركة المردود لا تطابق إشعار الاستلام";
+    const due = listOf(grn.returns).reduce((t, r) => t + listOf(r.lines).filter(l => l.itemId === record.itemId).reduce((a, l) => a + num(l.qty), 0), 0);
+    let moved = 0;
+    for (const m of Object.values(all.moves || {})) if (m.kind === "preturn" && m.ref === record.ref && m.itemId === record.itemId && m.id !== record.id) moved += num(m.qty);
+    if (moved + num(record.qty) > due + EPS) return "سبق تسجيل حركة هذا المردود؛ لا تُكرر الحركة";
+  }
+  return null;
 }
 function canWriteCollection(col, record, user, perms, base, existing, all) {
   if (col === "team") return perms.has("admin.users");
@@ -853,7 +1009,7 @@ function canWriteCollection(col, record, user, perms, base, existing, all) {
     return false;
   }
   if (col === "prs") return perms.has("view.purchasing");
-  if (col === "grns") return perms.has("view.purchasing");
+  if (col === "grns") return perms.has("view.purchasing") && (!touchesReversal(col, record, existing) || (perms.has("fin.reverse") && perms.has("see.money")));
   if (col === "returns") {
     if (base === "eng") return !existing && record.status === "pending" && record.by === user.id;
     return base === "store" && !!existing && existing.status === "pending" && record.status === "received";
@@ -866,10 +1022,12 @@ function canWriteCollection(col, record, user, perms, base, existing, all) {
     if (base === "eng") return !existing && record.status === "pgm" && record.by === user.id;
     return base === "pgm" || base === "gm";
   }
-  if (col === "claims" || col === "costs" || col === "spay") return perms.has("see.money") && perms.has("view.finance");
+  if (col === "claims" || col === "costs" || col === "spay") return perms.has("see.money") && perms.has("view.finance") && (!touchesReversal(col, record, existing) || perms.has("fin.reverse"));
   if (col === "sales") return canWriteSale(record, user, perms, existing, all);
   if (col === "moves") {
     if (record.kind === "sale" || existing?.kind === "sale") return canWriteSaleMove(record, existing, perms, all);
+    if (record.kind === "sale_return" || existing?.kind === "sale_return") return canWriteSaleReturnMove(record, existing, perms, all);
+    if (record.kind === "preturn" || existing?.kind === "preturn") return !existing && perms.has("fin.reverse") && perms.has("see.money") && perms.has("view.stock");
     if (!perms.has("view.stock")) return false;
     if (base === "eng") {
       // The receiving engineer confirms an issue from the main warehouse or a transfer from another site:
