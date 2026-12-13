@@ -424,3 +424,27 @@ The export menu of every list has «PDF مع رمز QR»: the rows on screen (se
 the title, a totals row for amount columns, and the document's QR stamp with a serial number. The expected cash flows
 and the statistics dashboard export to Excel and PDF as well. Lists above 1,200 rows are exported to Excel instead.
 Test: `tests/t26.js`.
+
+## Payments on account from clients (13 December 2026)
+
+Finance → «دفعات على الحساب». Money a client pays before or apart from a claim is recorded for a saved client at any
+stage (collection `cpay`, code `OA-year-nnn`), with a receipt voucher, and shown in the client's card and in the
+payments tab of his projects.
+
+- **Distribution**: earmarked for one or several of the client's projects, or left (in whole or part) as the client's
+  balance; it can be changed later, never below what was settled.
+- **Settlement**: when a claim is issued the system proposes settling it from the payments on account and the
+  accountant confirms or changes the amount; finance also gets a task for every open claim that can be settled. The
+  money earmarked for the project is used before the client's free balance. A settlement adds a payment marked `oa` to
+  the claim and is not a second receipt.
+- **Advance**: when registering the client for a contract, the advance can be settled from his payments on account.
+- **Refund**: the free balance can be handed back with a reason (listed with the reversals).
+- Recording, distributing, settling and refunding are for finance only (enforced by the server, with the amount
+  checks). Deleting a project returns what was earmarked for it to the client's balance.
+- Tests: `tests/t27.js`, `tests/t27-server.browser.js`.
+
+## Material requests go to the projects manager (13 December 2026)
+
+A material request of a project goes from its engineer to the projects manager, who approves it and passes it to the
+warehouse. The general manager is not part of it: he decides purchase requests from suppliers. The approvals matrix
+can still name other roles for the step; a matrix saved before this date falls back to the projects manager.

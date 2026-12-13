@@ -56,9 +56,9 @@ const PNG=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42
  // ---- A. material request raised by the projects manager, approved by the general manager
  s=await ST();
  await as('pgm','project-'+D);ok(await has('[data-act="newMreq"]'),'A the projects manager can raise a material request');
- r=await put('mreqs','mr004e',{...s.mreqs.mr004e,status:'approved',approvedBy:who.pgm.id,approvedAt:now()});ok(r[0]===403,'A the server refuses approval by the projects manager ('+r[0]+' '+r[1]+')');
- await as('gm','home');ok(await has('#myTasks [data-act="reviewMreq"][data-id="mr004e"]'),'A the waiting request is in the general manager\'s tasks');
- await click('#myTasks [data-act="reviewMreq"][data-id="mr004e"]');await btn('اعتماد');s=await ST();ok(s.mreqs.mr004e.status==='approved'&&s.mreqs.mr004e.approvedBy===who.admin.id,'A the general manager approves it');
+ await as('gm','home');r=await put('mreqs','mr004e',{...s.mreqs.mr004e,status:'approved',approvedBy:who.admin.id,approvedAt:now()});ok(r[0]===403,'A the server refuses approval by the general manager: material requests go to the projects manager ('+r[0]+' '+r[1]+')');ok(!(await has('#myTasks [data-act="reviewMreq"]')),'A and it is not in his tasks');
+ await as('pgm','home');ok(await has('#myTasks [data-act="reviewMreq"][data-id="mr004e"]'),'A the waiting request is in the projects manager\'s tasks');
+ await click('#myTasks [data-act="reviewMreq"][data-id="mr004e"]');await btn('اعتماد');s=await ST();ok(s.mreqs.mr004e.status==='approved'&&s.mreqs.mr004e.approvedBy===who.pgm.id,'A the projects manager approves it');
 
  // ---- B. supplier payment terms and payables
  await as('finance','purchasing');await click('[data-act="reviewPR"][data-id="pr004t"]');ok(await pg.locator('#poTermsBox').count()===1,'B the purchase request asks for payment terms');

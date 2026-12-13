@@ -42,12 +42,12 @@ base.mreqs.mr004e.lines=base.mreqs.mr004e.lines.filter(l=>l.itemId!=='iroom'); /
   await as('pgm','project-'+D);ok(await has('[data-act="newMreq"]'),`${tag} A the projects manager can raise a material request`);
   await click('[data-act="newMreq"]');await pg.fill('#sheet [data-k="q.r0035"]','1');await btn('إرسال للاعتماد');s=await ST();
   const mr=Object.values(s.mreqs).filter(m=>m.project===D).sort((a,b)=>b.at.localeCompare(a.at))[0];ok(mr.by==='u0002'&&mr.status==='pgm',`${tag} A the request is saved and waits for approval`);
-  await tab('materials');ok((await pg.locator('#mreqList').innerText()).includes('بانتظار اعتماد المدير العام'),`${tag} A the list says it waits for the general manager`);
-  ok(!(await has(`[data-act="reviewMreq"][data-id="${mr.id}"]`)),`${tag} A the projects manager cannot approve it`);
-  await as('pgm','home');ok(!(await has('#myTasks [data-act="reviewMreq"]')),`${tag} A it is not in the projects manager's tasks`);
-  await as('gm','home');ok(await has(`#myTasks [data-act="reviewMreq"][data-id="${mr.id}"]`),`${tag} A it is in the general manager's tasks`);
-  await click(`#myTasks [data-act="reviewMreq"][data-id="${mr.id}"]`);await btn('اعتماد');s=await ST();ok(s.mreqs[mr.id].status==='approved'&&s.mreqs[mr.id].approvedBy==='u0001',`${tag} A the general manager approves it`);
-  const sg=await pg.evaluate(async id=>{const k=window.__npi;const r=await k.DOCS.mreq(id);return k.docStamp('mreq',id,null,r).signers.map(x=>x.t)},mr.id);ok(sg[1].includes('المدير العام')&&!sg[1].includes('المشاريع'),`${tag} A the request's stamp names the general manager (${sg[1]})`);
+  await tab('materials');ok((await pg.locator('#mreqList').innerText()).includes('بانتظار اعتماد مدير عام المشاريع'),`${tag} A the list says it waits for the projects manager`);
+  await as('gm','project-'+D);await tab('materials');ok(!(await has(`[data-act="reviewMreq"][data-id="${mr.id}"]`)),`${tag} A the general manager does not approve material requests of a project`);
+  await as('gm','home');ok(!(await has('#myTasks [data-act="reviewMreq"]')),`${tag} A it is not in the general manager's tasks`);
+  await as('pgm','home');ok(await has(`#myTasks [data-act="reviewMreq"][data-id="${mr.id}"]`),`${tag} A it is in the projects manager's tasks`);
+  await click(`#myTasks [data-act="reviewMreq"][data-id="${mr.id}"]`);await btn('اعتماد');s=await ST();ok(s.mreqs[mr.id].status==='approved'&&s.mreqs[mr.id].approvedBy==='u0002',`${tag} A the projects manager approves it`);
+  const sg=await pg.evaluate(async id=>{const k=window.__npi;const r=await k.DOCS.mreq(id);return k.docStamp('mreq',id,null,r).signers.map(x=>x.t)},mr.id);ok(sg[1].includes('مدير عام المشاريع'),`${tag} A the request's stamp names the projects manager (${sg[1]})`);
 
   // ---------- B) supplier payables by purchase order ----------
   const pa=await pg.evaluate(()=>{const k=window.__npi;const S=JSON.parse(localStorage.getItem('npi-local-v1'));const f=id=>{const r=k.poPay(S.prs[id]);return{gross:r.gross,recv:r.recv,paid:r.paid,rem:r.remaining,due:r.dueNow,over:r.overdue,since:r.lateSince,next:r.next?.date||'',sch:r.sch.map(x=>[x.what,x.date,x.amount,x.paid,x.state]),pays:r.pays.length}};return{a:f('poA'),b:f('poB'),old:f('pr004s'),t:[k.termsText(S.prs.poA.terms),k.termsText(S.prs.poB.terms)]}});

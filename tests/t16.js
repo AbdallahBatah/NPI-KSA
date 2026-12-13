@@ -88,7 +88,7 @@ const iso=d=>new Date(Date.now()-d*864e5-new Date().getTimezoneOffset()*6e4).toI
   ok(mr&&mr.date===iso(12)&&mr.at.slice(0,10)!==mr.date,`${tag} 4 the request is saved with the chosen date (${mr?.date}), not the entry day`);
   const cell1=await pg.locator('[data-mrdate]').first().innerText();
   const doc=await pg.evaluate(async id=>{const k=window.__npi;await k.pdfFonts();const r=await k.DOCS.mreq(id);await r.d.finish();return r.d.pages.length},mr.id);ok(doc>=1,`${tag} 4 request form prints`);
-  await as('gm','project-'+Q);await tab('materials');await click(`[data-act="reviewMreq"][data-id="${mr.id}"]`);
+  await as('pgm','project-'+Q);await tab('materials');await click(`[data-act="reviewMreq"][data-id="${mr.id}"]`);
   ok(await pg.inputValue('#sheet [data-k="date"]')===iso(12),`${tag} 4 the projects manager sees the request date`);
   await pg.fill('#sheet [data-k="date"]',iso(-2));await btn('اعتماد');ok((await shErr()).includes('تاريخ الطلب غير صحيح'),`${tag} 4 the manager cannot set a future date either`);
   await pg.fill('#sheet [data-k="date"]',iso(20));await btn('اعتماد');s=await ST();mr=s.mreqs[mr.id];

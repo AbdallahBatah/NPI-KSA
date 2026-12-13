@@ -12,7 +12,7 @@ const scrypt = promisify(crypto.scrypt);
 const COLLECTIONS = [
   "team", "items", "suppliers", "templates", "projects", "mreqs", "issues",
   "prs", "grns", "returns", "dlogs", "overruns", "claims", "moves", "costs",
-  "spay", "meta", "clients", "audit", "ftasks", "sales", "approvals",
+  "spay", "meta", "clients", "audit", "ftasks", "sales", "approvals", "cpay",
 ];
 const PROJECT_STAGES = ["lead", "study", "budget", "budget_review", "quote", "contract_review", "setup", "planning", "execution", "handover_review", "close_review", "closed"];
 const DEFAULT_PERMS = {
@@ -387,7 +387,7 @@ function collectionAllowedRead(col, user, perms) {
   if (col === "items") return perms.has("view.stock") || perms.has("view.purchasing") || perms.has("projects.all");
   if (col === "suppliers") return perms.has("view.purchasing");
   if (col === "templates") return perms.has("templates.manage") || perms.has("projects.all");
-  if (["claims", "costs", "spay"].includes(col)) return perms.has("see.money") && perms.has("view.finance");
+  if (["claims", "costs", "spay", "cpay"].includes(col)) return perms.has("see.money") && perms.has("view.finance");
   if (["prs", "grns"].includes(col)) return perms.has("view.purchasing") || perms.has("see.money");
   if (col === "clients") return perms.has("view.clients") || perms.has("clients.manage") || perms.has("projects.all");
   if (col === "sales") return canReadSales(perms);
@@ -831,6 +831,34 @@ function recordRuleError(col, record, existing, all) {
   }
   const reversal = reversalError(col, record, existing, all);
   if (reversal) return reversal;
+  if (col === "cpay") {
+    // A payment on account: its amount, client and date never change; what is earmarked for projects and handed
+    // back never exceeds it; what is settled on a project's claims never exceeds what is earmarked for that project;
+    // settlements and refunds are only added.
+    if (!all.clients?.[record.clientId]) return "اختر العميل من العملاء المحفوظين";
+    const amount = num(record.amount);
+    if (!(amount > 0)) return "مبلغ الدفعة غير صحيح";
+    if (!validDay(record.date) || record.date > dayLimit()) return "تاريخ الدفعة غير صحيح";
+    if (existing && (num(existing.amount) !== amount || existing.clientId !== record.clientId || existing.code !== record.code || existing.date !== record.date)) return "سند الدفعة على الحساب لا يُعدَّل بعد حفظه";
+    const alloc = listOf(record.alloc), applied = listOf(record.applied), refunds = listOf(record.refunds);
+    const earmarked = {}, settled = {};
+    for (const a of alloc) {
+      if (all.projects?.[a.project]?.clientId !== record.clientId) return "توزيع الدفعة على مشروع ليس لهذا العميل";
+      if (!(num(a.amount) > 0)) return "مبلغ توزيع غير صحيح";
+      earmarked[a.project] = (earmarked[a.project] || 0) + num(a.amount);
+    }
+    if (refunds.some(r => !(num(r.amount) > 0) || !revReason(r))) return "رد المبلغ يحتاج مبلغاً وسبباً";
+    const back = refunds.reduce((t, r) => t + num(r.amount), 0);
+    if (Object.values(earmarked).reduce((t, v) => t + v, 0) + back > amount + 0.01) return "الموزّع والمردود يتجاوزان مبلغ الدفعة";
+    for (const a of applied) {
+      if (!(num(a.amount) > 0) || all.claims?.[a.claim]?.project !== a.project) return "تسوية لا تطابق مستخلصاً لهذا المشروع";
+      settled[a.project] = (settled[a.project] || 0) + num(a.amount);
+    }
+    for (const [projectId, value] of Object.entries(settled)) if (value > (earmarked[projectId] || 0) + 0.01) return "المسوّى على مستخلصات المشروع يتجاوز المخصص له من الدفعة";
+    const keep = (before, after) => after.length >= before.length && before.every((x, i) => stableJson(x) === stableJson(after[i]));
+    if (!keep(listOf(existing?.applied), applied) || !keep(listOf(existing?.refunds), refunds)) return "التسويات والمردودات المسجلة لا تُعدَّل ولا تُحذف";
+    if (!existing && (applied.length || refunds.length)) return "الدفعة الجديدة لا تحمل تسويات";
+  }
   if (col === "costs" && !existing && !record.rev) {
     // An expense voucher is always booked on a line of the project budget (labour, equipment or indirect); materials go through the warehouse.
     const line = (all.projects?.[record.project]?.budget?.res || []).find(l => l.id === record.resId);
@@ -997,7 +1025,7 @@ function canWriteCollection(col, record, user, perms, base, existing, all) {
     const waiting = existing ? existing.status === "pgm" : false;
     if (waiting && record.status !== "pgm" && record.status !== "cancelled") {
       const matrix = all.meta?.matrix || {};
-      const steps = matrix.mreqGm && Array.isArray(matrix.steps?.mreq) && matrix.steps.mreq.length ? matrix.steps.mreq : ["gm"];
+      const steps = matrix.mreqPgm && Array.isArray(matrix.steps?.mreq) && matrix.steps.mreq.length ? matrix.steps.mreq : ["pgm"];
       return steps.includes(base) || steps.includes(user.role);
     }
     if (!existing && record.status !== "pgm") return false; // a new request always waits for approval
@@ -1023,6 +1051,8 @@ function canWriteCollection(col, record, user, perms, base, existing, all) {
     return base === "pgm" || base === "gm";
   }
   if (col === "claims" || col === "costs" || col === "spay") return perms.has("see.money") && perms.has("view.finance") && (!touchesReversal(col, record, existing) || perms.has("fin.reverse"));
+  // Payments on account from clients are recorded, distributed and settled by finance only.
+  if (col === "cpay") return base === "fin" && perms.has("see.money") && perms.has("view.finance");
   if (col === "sales") return canWriteSale(record, user, perms, existing, all);
   if (col === "moves") {
     if (record.kind === "sale" || existing?.kind === "sale") return canWriteSaleMove(record, existing, perms, all);
@@ -1960,6 +1990,15 @@ async function purgeProject(req, res, user) {
       const counts = {};
       const del = await client.query("DELETE FROM npi_records WHERE collection = ANY($1) AND data->>'project'=$2 RETURNING collection", [PURGE_LINKED, id]);
       for (const r of del.rows) counts[r.collection] = (counts[r.collection] || 0) + 1;
+      // payments on account: what was earmarked for this project or settled on its claims returns to the client's balance
+      const onAccount = await client.query("SELECT id,data FROM npi_records WHERE collection='cpay'");
+      for (const r of onAccount.rows) {
+        const touches = [...(r.data.alloc || []), ...(r.data.applied || [])].some(a => a.project === id);
+        if (!touches) continue;
+        const next = { ...r.data, alloc: (r.data.alloc || []).filter(a => a.project !== id), applied: (r.data.applied || []).filter(a => a.project !== id) };
+        await client.query("UPDATE npi_records SET data=$2::jsonb,updated_at=now() WHERE collection='cpay' AND id=$1", [r.id, JSON.stringify(next)]);
+        counts.onAccount = (counts.onAccount || 0) + 1;
+      }
       const ex = { id, code: p.code || "", name: cut(p.name, 160) };
       const prs = await client.query("SELECT id,data FROM npi_records WHERE collection='prs' AND data->>'project'=$1", [id]);
       counts.prsDeleted = 0; counts.poKept = 0;
