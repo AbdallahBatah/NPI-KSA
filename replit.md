@@ -448,3 +448,13 @@ payments tab of his projects.
 A material request of a project goes from its engineer to the projects manager, who approves it and passes it to the
 warehouse. The general manager is not part of it: he decides purchase requests from suppliers. The approvals matrix
 can still name other roles for the step; a matrix saved before this date falls back to the projects manager.
+
+## Materials by warehouse item, not by work line (13 December 2026)
+
+- The material request lists the project's warehouse items by their own names; one item can be asked for without the
+  others of the same work item (cables today, inverters later).
+- A work item goes on with the materials that have arrived on the site. The daily entry is refused only when not one
+  of the materials tied to the work item covers the progress; otherwise it is saved with a warning naming what has not
+  arrived in full. A material that has not arrived is not consumed (it is when it arrives), so no site balance goes
+  below zero. Server and screen apply the same rule.
+- Tests: `tests/t28.js`, `tests/t15.js`, `tests/t15-server.browser.js`.

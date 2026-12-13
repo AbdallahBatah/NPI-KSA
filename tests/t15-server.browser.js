@@ -103,7 +103,8 @@ const PNG=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42
  s=await ST();ok(bal(s,'P:'+D,'ic6')===4500&&bal(s,'MAIN','ic6')===4500,'C stock moved exactly once (site 4,500 / main 4,500)');
  // ---- D. work is tied to the site materials (server side)
  const log=(id,qty)=>({project:D,kind:'work',date:now().slice(0,10),entries:[{boqId:boqD.electrical,qty}],notes:'',obstacles:'',photos:[],by:who.eng1.id,at:now()});
- r=await put('dlogs','dlX',log('X',2000));ok(r[0]===409&&r[1].includes('مواد الموقع لا تكفي'),'D server refuses work beyond the materials on site: '+r[1].slice(0,80));
+ r=await put('dlogs','dlX',log('X',2000));ok(r[0]===200,'D the server accepts work that the inverter on site covers, although only part of the cables arrived ('+r[0]+' '+r[1].slice(0,60)+')');
+ s=await ST();ok(bal(s,'P:'+D,'ic6')>=0&&bal(s,'P:'+D,'ic70')>=0,'D no site balance goes below zero');
  r=await put('dlogs','dlNeg',log('N',-5));ok(r[0]===409,'D negative quantities refused');
  r=await put('dlogs','dlOk',log('O',300));ok(r[0]===200,'D work within the site materials is accepted');
  r=await put('returns','rtX',{code:'RT-T-1',project:D,lines:[{itemId:'ipnl',qty:500}],status:'pending',by:who.eng1.id,at:now()});ok(r[0]===409&&r[1].includes('المتاح للإرجاع'),'D consumed materials cannot be returned (500 panels asked, 130 free)');

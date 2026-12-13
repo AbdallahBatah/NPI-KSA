@@ -691,7 +691,7 @@ function materialLines(all, project) {
   return (project?.budget?.res || []).filter(r => r.cat === "material" && r.itemId && !r.excluded && num(r.qty) > 0)
     .map(r => ({ ...r, code: all.items?.[r.itemId]?.boqCode || "" })).filter(r => r.code);
 }
-function siteUsed(all, project, itemId, extra, exceptLogId) {
+function siteNeed(all, project, itemId, extra, exceptLogId) {
   let used = 0;
   for (const r of materialLines(all, project)) {
     if (r.itemId !== itemId) continue;
@@ -702,6 +702,12 @@ function siteUsed(all, project, itemId, extra, exceptLogId) {
     used += done / total * num(r.qty);
   }
   return used;
+}
+// What the progress consumed on a site, never more than what is there: materials are issued by item, so a work item
+// can go on with the materials that have arrived, and one that has not arrived yet is consumed when it arrives.
+function siteUsed(all, project, itemId, extra, exceptLogId) {
+  if (!project) return 0;
+  return Math.min(siteNeed(all, project, itemId, extra, exceptLogId), Math.max(0, locBalance(all, `P:${project.id}`, itemId)));
 }
 function workLogError(record, existing, all) {
   if (record.kind !== "work") return null;
@@ -716,13 +722,17 @@ function workLogError(record, existing, all) {
   for (const e of existing?.entries || []) before[e.boqId] = (before[e.boqId] || 0) + num(e.qty);
   const touched = new Set((project.budget?.boq || []).filter(b => num(extra[b.id]) > num(before[b.id]) + EPS).map(b => b.code));
   if (!touched.size) return null;
-  const short = [];
+  // Refused only when not one of the materials tied to the work item covers the progress with what is on the site.
+  const late = [], perCode = {};
   for (const r of materialLines(all, project)) {
     if (!touched.has(r.code)) continue;
-    const need = siteUsed(all, project, r.itemId, extra, record.id);
+    (perCode[r.code] = perCode[r.code] || new Set()).add(r.itemId);
+    if (late.some(s => s.itemId === r.itemId)) continue;
+    const need = siteNeed(all, project, r.itemId, extra, record.id);
     const have = locBalance(all, `P:${project.id}`, r.itemId);
-    if (need > have + EPS && !short.some(s => s.itemId === r.itemId)) short.push({ itemId: r.itemId, need, have });
+    if (need > have + EPS) late.push({ itemId: r.itemId, code: r.code, need, have });
   }
+  const short = late.filter(s => late.filter(z => z.code === s.code).length >= perCode[s.code].size);
   if (!short.length) return null;
   return "مواد الموقع لا تكفي لهذا الإنجاز: " + short.map(s => `${itemLabel(all, s.itemId)} (المستلم بالموقع ${fmtQty(s.have)}، المطلوب ${fmtQty(s.need)})`).join("، ")
     + ". اطلب المواد وأكّد استلامها أولاً.";
