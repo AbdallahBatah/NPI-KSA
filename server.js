@@ -1043,7 +1043,8 @@ function canWriteCollection(col, record, user, perms, base, existing, all) {
   }
   if (col === "issues") {
     if (base === "store") return !existing && record.status === "sent";
-    if (base === "eng") return !!existing && existing.status === "sent" && record.status === "received" && record.receivedBy === user.id;
+    // Receipt on the site is confirmed by the project's engineer, or by the projects manager on his behalf.
+    if (base === "eng" || base === "pgm") return !!existing && existing.status === "sent" && record.status === "received" && record.receivedBy === user.id;
     return false;
   }
   if (col === "prs") return perms.has("view.purchasing");

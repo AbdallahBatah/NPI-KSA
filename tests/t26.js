@@ -37,7 +37,7 @@ let fails=0,n=0;const ok=(c,m)=>{n++;console.log(c?'PASS':'FAIL',m);if(!c)fails+
   for(const [k,t] of [['supp','فواتير الموردين'],['spay','مدفوعات'],['receipts','إيصالات'],['revs','المردودات']]){await click(`[data-act="ftab"][data-k="${k}"]`);ok(await pg.locator('.toolbar details.dd [data-f="pdf"]').count()===1,`${tag} «${t}» has PDF in its export menu`)}
   await click('[data-act="ftab"][data-k="receipts"]');await menuPdf();ok(await waitDoc()&&await has('#sheet [data-stamp]'),`${tag} the receipts list opens as a stamped PDF`);await closeSheet();
   await click('[data-act="ftab"][data-k="flow"]');ok(await pg.locator('#flowExp [data-f="pdf"]').count()===1&&await pg.locator('#flowExp [data-f="xlsx"]').count()===1,`${tag} the expected cash flows have Excel and PDF`);
-  r=await npi(`n=>{const e=n.EXPORTS.flow();return{cols:e.cols.length,rows:e.rows.length,flow:n.flowRows().length}}`);ok(r.cols===9&&r.rows===r.flow&&r.rows>0,`${tag} the cash-flow export has a row per expected payment (${r.rows})`);
+  r=await npi(`n=>{const e=n.EXPORTS.flow();return{cols:e.cols.length,rows:e.rows.length,flow:n.flowRows().length}}`);ok(r.cols===11&&r.rows===r.flow&&r.rows>0,`${tag} the cash-flow export has a row per expected payment (${r.rows})`);
   await click('#flowExp [data-f="pdf"]');ok(await waitDoc()&&(await pg.locator('#sheet').innerText()).includes('التدفقات'),`${tag} the cash flows open as a PDF`);await ovf('flow pdf');await closeSheet();
 
   // ---------- reports ----------
