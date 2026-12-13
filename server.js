@@ -775,17 +775,26 @@ function moveError(record, existing, all) {
   const sameRef = m => m.ref === record.ref && m.itemId === record.itemId && m.kind === record.kind && m.id !== record.id;
   const moved = Object.values(all.moves || {}).filter(sameRef).reduce((t, m) => t + num(m.qty), 0);
   if (["issue", "transfer"].includes(record.kind)) {
-    const issue = Object.values(all.issues || {}).find(i => i.code === record.ref);
+    // A document number can repeat after records were deleted (an old note of a deleted project keeps its stock
+    // moves). The open note addressed to this destination is the one meant, and only its own moves count.
+    const sameCode = Object.values(all.issues || {}).filter(i => i.code === record.ref);
+    const fits = i => (i.from || "MAIN") === record.from && `P:${i.project}` === record.to;
+    const issue = sameCode.find(i => i.status === "sent" && fits(i)) || sameCode.find(i => i.status === "sent") || sameCode[0];
     if (!issue || issue.status !== "sent") return "إذن الصرف غير موجود أو سبق تأكيد استلامه";
     const due = (issue.lines || []).filter(l => l.itemId === record.itemId).reduce((t, l) => t + num(l.qty), 0);
-    if (record.from !== (issue.from || "MAIN") || record.to !== `P:${issue.project}`) return "حركة الصرف لا تطابق إذن الصرف";
-    if (moved + qty > due + EPS) return "سبق تسجيل استلام هذا الإذن؛ لا تُكرر الحركة";
+    if (!fits(issue)) return "حركة الصرف لا تطابق إذن الصرف";
+    const own = Object.values(all.moves || {}).filter(m => sameRef(m) && m.from === record.from && m.to === record.to
+      && String(m.at || "") >= String(issue.at || "")).reduce((t, m) => t + num(m.qty), 0);
+    if (own + qty > due + EPS) return "سبق تسجيل استلام هذا الإذن؛ لا تُكرر الحركة";
   }
   if (record.kind === "return") {
-    const ret = Object.values(all.returns || {}).find(r => r.code === record.ref);
+    const rets = Object.values(all.returns || {}).filter(r => r.code === record.ref);
+    const ret = rets.find(r => r.status === "pending" && `P:${r.project}` === record.from) || rets.find(r => r.status === "pending") || rets[0];
     if (ret) {
       const due = (ret.lines || []).filter(l => l.itemId === record.itemId).reduce((t, l) => t + num(l.qty), 0);
-      if (ret.status !== "pending" || moved + qty > due + EPS) return "سبق استلام هذا المرتجع؛ لا تُكرر الحركة";
+      const own = Object.values(all.moves || {}).filter(m => sameRef(m) && m.from === record.from
+        && String(m.at || "") >= String(ret.at || "")).reduce((t, m) => t + num(m.qty), 0);
+      if (ret.status !== "pending" || own + qty > due + EPS) return "سبق استلام هذا المرتجع؛ لا تُكرر الحركة";
     }
   }
   if (isStockPlace(record.from) && record.kind !== "sale") {
@@ -1028,7 +1037,7 @@ function canWriteCollection(col, record, user, perms, base, existing, all) {
       return existing.by === user.id && ["partial", "issued", "done"].includes(record.status)
         && (record.lines || []).every(line => Number(line.received || 0) <= Number(line.qty || 0));
     }
-    if (base === "store") return !!existing && ["approved", "partial"].includes(existing.status) && ["partial", "issued"].includes(record.status);
+    if (base === "store") return !!existing && ["approved", "partial"].includes(existing.status) && ["partial", "issued", "done"].includes(record.status);
     if (base !== "pgm" && base !== "gm") return false;
     // Approving or refusing a waiting request belongs to the approvers of the "mreq" step: the general manager,
     // unless the approvals matrix was saved after 12 December 2026 with other roles for that step.
@@ -1042,7 +1051,13 @@ function canWriteCollection(col, record, user, perms, base, existing, all) {
     return true;
   }
   if (col === "issues") {
-    if (base === "store") return !existing && record.status === "sent";
+    // The storekeeper issues from the main warehouse and the materials enter the site's stock at once: he closes his
+    // own issue note as received. A transfer between two sites still waits for the receiving site.
+    if (base === "store") {
+      if (!existing) return record.status === "sent";
+      return existing.status === "sent" && (existing.from || "MAIN") === "MAIN"
+        && record.status === "received" && record.receivedBy === user.id;
+    }
     // Receipt on the site is confirmed by the project's engineer, or by the projects manager on his behalf.
     if (base === "eng" || base === "pgm") return !!existing && existing.status === "sent" && record.status === "received" && record.receivedBy === user.id;
     return false;

@@ -56,6 +56,18 @@ let fails=0,n=0;const ok=(c,m)=>{n++;console.log(c?'PASS':'FAIL',m);if(!c)fails+
   s=await ST();const b0=bal(s,'P:pexe','iinv630');await click('#transitCard [data-act="confirmIssue"]');await pg.waitForTimeout(600);s=await ST();
   ok(s.issues.isT.status==='received'&&bal(s,'P:pexe','iinv630')===b0+1&&!(await pg.locator('#transitCard').count()),`${tag} after the confirmation the inverter is in the site's stock and the notice is gone`);
   await as('eng1','project-pexe');await click('[data-act="ptab"][data-k="materials"]');ok((await pg.locator('.content').innerText()).includes('مستلم بالموقع'),`${tag} the engineer sees it as received on the site`);
+  // a note left open from before can be closed by the storekeeper himself: the materials enter the site's stock
+  await pg.waitForTimeout(1800);
+  await pg.evaluate(()=>{const s=JSON.parse(localStorage.getItem('npi-local-v1'));const st=Object.values(s.team).find(m=>m.role==='store').id;s.issues.isOld2={id:'isOld2',code:'IS-T-12',project:'pexe',mreq:'',from:'MAIN',status:'sent',lines:[{itemId:'iinv630',qty:1}],by:st,at:'2026-12-02T08:00:00.000Z'};localStorage.setItem('npi-local-v1',JSON.stringify(s))});
+  await as('store','home');s=await ST();const sb=bal(s,'P:pexe','iinv630');ok(await pg.locator('[data-act="confirmIssue"][data-id="isOld2"]:visible').count()>=1,`${tag} the storekeeper has a task to move a note left open into the site's stock`);
+  await pg.locator('[data-act="confirmIssue"][data-id="isOld2"]:visible').first().click();await pg.waitForTimeout(700);s=await ST();
+  ok(s.issues.isOld2.status==='received'&&bal(s,'P:pexe','iinv630')===sb+1&&!(await pg.locator('[data-act="confirmIssue"][data-id="isOld2"]:visible').count()),`${tag} one press closes it: the materials are on the site and the task is gone`);
+  // document numbers never repeat: the next number follows the highest one in use, also when that number survives only on stock moves of a deleted project
+  await pg.waitForTimeout(1800);const yr=new Date().getFullYear();
+  await pg.evaluate(yr=>{const s=JSON.parse(localStorage.getItem('npi-local-v1'));s.moves['mv-left-0']={id:'mv-left-0',itemId:'ic6',qty:10,from:'MAIN',to:'P:gone',kind:'issue',ref:`IS-${yr}-050`,cost:0,at:new Date().toISOString()};s.moves['mv-left-1']={id:'mv-left-1',itemId:'ic6',qty:10,from:'P:gone',to:'MAIN',kind:'return',ref:`RT-${yr}-031`,cost:0,at:new Date().toISOString()};localStorage.setItem('npi-local-v1',JSON.stringify(s))},yr);
+  await as('store','home');const nx=await pg.evaluate(()=>[window.__npi.nextCode('IS','issues'),window.__npi.nextCode('RT','returns'),window.__npi.nextCode('MR','mreqs')]);s=await ST();
+  const used=new Set([...Object.values(s.issues||{}).map(i=>i.code),...Object.values(s.mreqs||{}).map(i=>i.code)]);
+  ok(nx[0]===`IS-${yr}-051`&&nx[1]===`RT-${yr}-032`&&!used.has(nx[2]),`${tag} a new number follows the highest one in use and never repeats (${nx.join(', ')})`);
   ok(!errs.length,`${tag} no page errors ${errs.slice(0,4).join(' || ')}`);
   await ctx.close();
  }

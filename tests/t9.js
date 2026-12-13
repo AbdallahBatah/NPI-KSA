@@ -97,8 +97,8 @@ let fails=0,n=0;const ok=(c,m)=>{n++;console.log(c?'PASS':'FAIL',TAG,m);if(!c)fa
  ok(s.prs[spr.id].status==='po','D PO issued '+s.prs[spr.id].poNo);
  await as('store','purchasing');await click(`[data-act="newGrn"][data-id="${spr.id}"]`);await btn('تسجيل');s=await ST();const g=Object.values(s.grns).find(x=>x.poId===spr.id);ok(g&&s.prs[spr.id].status==='received','D received in main store '+g?.code+' → '+s.prs[spr.id].status);
  await as('store','home');ok(await has(`[data-act="fulfillMreq"][data-id="${mr.id}"]`),'D request back in store inbox after receipt');
- if(await has(`[data-act="fulfillMreq"][data-id="${mr.id}"]`)){await click(`[data-act="fulfillMreq"][data-id="${mr.id}"]`);await btn('تنفيذ');s=await ST();ok(s.mreqs[mr.id].status==='issued','D remaining quantity issued → '+s.mreqs[mr.id].status)}
- await as('saeed','home');let c=0;while(await has('[data-act="confirmIssue"]')&&c<6){await click('[data-act="confirmIssue"]');c++}ok(c>=1,'D engineer confirmed '+c+' issue(s)');
+ if(await has(`[data-act="fulfillMreq"][data-id="${mr.id}"]`)){await click(`[data-act="fulfillMreq"][data-id="${mr.id}"]`);await btn('تنفيذ');s=await ST();ok(s.mreqs[mr.id].status==='done','D remaining quantity issued → '+s.mreqs[mr.id].status)}
+ await as('saeed','home');s=await ST();ok(!(await has('[data-act="confirmIssue"]'))&&Object.values(s.issues).filter(x=>x.mreq===mr.id).every(x=>x.status==='received'),'D the issued materials are on the site without a confirmation from the engineer');
  // ---- H. matrix change: supplier payments approved by PGM instead of GM
  await as('gm','admin');await click('[data-act="atab"][data-k="matrix"]');await click('[data-act="editMatrix"]');await pg.locator('#sheet [data-k="st.spay.pgm"]').check();await pg.locator('#sheet [data-k="st.spay.gm"]').uncheck();await btn('حفظ');
  s=await ST();ok(JSON.stringify(s.meta.matrix.steps.spay)==='["pgm"]','H matrix: supplier payments → PGM only');
