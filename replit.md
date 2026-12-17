@@ -489,3 +489,16 @@ survive only on stock moves of a deleted project, so a number is never given twi
 open note addressed to the same site and counts only that note's own moves; earlier, moves left by a deleted project
 under the same number made the server answer that the receipt was already recorded. Tests: `tests/t28.js`,
 `tests/t28-server.browser.js`.
+
+## Import of running projects with their history (17 December 2026)
+
+Settings → Data → «استيراد مشاريع جارية» (administrators with data import, on the company server). A bundle prepared
+outside the system from the company's workbook brings projects that are already in execution: budget, contract value,
+expense vouchers, executed quantities and stock movements (opening balances, purchases into the main warehouse, issues
+to the sites). The screen matches clients by name and items by code, numbers the projects after the highest number in
+use, groups the projects of one contract, shows the totals for review and sends everything in one transaction
+(`POST /api/import/bundle`), without notifications. Every record carries the tag of its import: loading the same bundle
+again updates its own records, a record that was not imported is never overwritten, and an import can be withdrawn
+(`POST /api/import/undo`) until something is entered on its projects. Materials that reached a site with an import
+count as requested and received in the project's materials tab. The bundles hold company data and are not part of
+this repository. Tests: `tests/t29-server.browser.js`.

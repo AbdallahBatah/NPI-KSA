@@ -2061,6 +2061,137 @@ async function purgeProject(req, res, user) {
   await appendAudit(user, "delete", "projects", id, { code: result.project.code, name: `${result.project.name} — حذف المشروع وكل ما يرتبط به` });
   return send(res, 200, { ok: true, counts: result.counts, stockItems: result.stockItems, stockValue: result.stockValue, materials: toMain ? "returned" : "written-off" });
 }
+/* ------ bulk import of running projects with their history (administrators) ------
+   The company's running projects come from its own workbook: projects already in execution, their budgets, expense
+   vouchers, executed quantities and stock movements of past months. Entered one by one they would break the rules of
+   the daily cycle (a new project starts as a lead, work follows the materials on site, stock never goes negative), so
+   they arrive as one tagged bundle, written in one transaction, without notifications. Every record carries the tag
+   of its import: the same bundle can be loaded again without duplicating anything, a record that was not imported is
+   never overwritten, and an import can be withdrawn (POST /api/import/undo) as long as its records still carry the tag. */
+const IMPORT_COLS = ["clients", "items", "projects", "costs", "dlogs", "moves"];
+const IMPORT_UNDO_COLS = ["projects", "costs", "dlogs", "moves"];
+const IMPORT_MAX = 30000;
+async function importPerms(user) {
+  const { perms } = await permissionsFor(user);
+  if (!["admin.org", "projects.all", "projects.create", "data.import", "see.money"].every(k => perms.has(k))) fail(403, "استيراد المشاريع لمسؤول النظام فقط");
+}
+const importTag = v => (typeof v === "string" && /^[a-z0-9-]{3,40}$/.test(v) ? v : null);
+function importRecordError(col, id, r) {
+  if (!r || typeof r !== "object" || Array.isArray(r)) return "سجل غير صالح";
+  const num = v => typeof v === "number" && Number.isFinite(v);
+  const day = v => typeof v === "string" && /^\d{4}-\d{2}-\d{2}/.test(v);
+  if (col === "clients" || col === "items") return typeof r.name === "string" && r.name.trim() ? null : "الاسم مطلوب";
+  if (col === "projects") {
+    if (typeof r.name !== "string" || !r.name.trim() || typeof r.code !== "string" || !r.code) return "اسم المشروع ورقمه مطلوبان";
+    if (r.arch) return "المشاريع المؤرشفة تُستورد من صفحة الأرشيف";
+    if (!["study", "execution", "handover", "closed"].includes(r.stage)) return "مرحلة المشروع غير مقبولة في الاستيراد";
+    if (!r.budget || !Array.isArray(r.budget.res) || !Array.isArray(r.budget.boq)) return "موازنة المشروع مطلوبة";
+    return null;
+  }
+  if (col === "costs") return typeof r.project === "string" && num(r.amount) && day(r.date) ? null : "سند مصروف ناقص";
+  if (col === "dlogs") return typeof r.project === "string" && r.kind === "work" && day(r.date) && Array.isArray(r.entries) && r.entries.every(e => e && typeof e.boqId === "string" && num(e.qty) && e.qty > 0) ? null : "يومية ناقصة";
+  if (col === "moves") return typeof r.itemId === "string" && num(r.qty) && r.qty > 0 && typeof r.from === "string" && typeof r.to === "string" && ["open", "grn", "issue"].includes(r.kind) && day(r.at) ? null : "حركة مخزون ناقصة";
+  return "مجموعة غير مقبولة";
+}
+async function importBundle(req, res, user) {
+  checkOrigin(req);
+  await importPerms(user);
+  const body = await readBody(req, 30 * 1024 * 1024);
+  const tag = importTag(body.tag);
+  if (!tag) fail(400, "رمز الاستيراد غير صالح");
+  const input = body.records && typeof body.records === "object" ? body.records : null;
+  if (!input) fail(400, "لا توجد سجلات");
+  const rows = [];
+  for (const col of Object.keys(input)) {
+    if (!IMPORT_COLS.includes(col)) fail(400, `مجموعة غير مقبولة في الاستيراد: ${cut(col, 40)}`);
+    for (const [id, r] of Object.entries(input[col] || {})) {
+      if (!cleanId(id)) fail(400, "رقم سجل غير صالح");
+      const err = importRecordError(col, id, r);
+      if (err) fail(400, `${col}/${cut(id, 60)}: ${err}`);
+      rows.push([col, id, r]);
+    }
+  }
+  if (!rows.length) fail(400, "لا توجد سجلات");
+  if (rows.length > IMPORT_MAX) fail(413, "عدد السجلات أكبر من المسموح في استيراد واحد");
+  const now = new Date().toISOString();
+  const counts = await serialized(async () => {
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const have = await client.query("SELECT collection,id,data->>'imp' AS imp FROM npi_records WHERE collection = ANY($1)", [IMPORT_COLS]);
+      const tagOf = new Map(have.rows.map(r => [r.collection + "/" + r.id, r.imp || ""]));
+      const known = col => new Set([...tagOf.keys()].filter(k => k.startsWith(col + "/")).map(k => k.slice(col.length + 1)));
+      const projects = known("projects"), items = known("items"), clients = known("clients");
+      for (const [col, id] of rows) { if (col === "projects") projects.add(id); if (col === "items") items.add(id); if (col === "clients") clients.add(id); }
+      const out = {};
+      for (const [col, id, r] of rows) {
+        const cur = tagOf.get(col + "/" + id);
+        if (cur !== undefined && cur !== tag) {
+          if (col === "clients" || col === "items") continue; // an existing client or item is used as it is
+          fail(409, `السجل ${col}/${cut(id, 60)} موجود في النظام وليس من هذا الاستيراد`);
+        }
+        const site = v => (typeof v === "string" && v.startsWith("P:") ? v.slice(2) : null);
+        if (col === "projects" && r.clientId && !clients.has(r.clientId)) fail(400, `عميل غير معروف في المشروع ${cut(r.name, 80)}`);
+        if ((col === "costs" || col === "dlogs") && !projects.has(r.project)) fail(400, `${col}/${cut(id, 60)}: مشروع غير معروف`);
+        if (col === "moves") {
+          if (!items.has(r.itemId)) fail(400, `حركة ${cut(id, 60)}: صنف غير معروف`);
+          for (const end of [r.from, r.to]) { const pid = site(end); if (pid ? !projects.has(pid) : !["MAIN", "SUP"].includes(end)) fail(400, `حركة ${cut(id, 60)}: موقع غير معروف`); }
+        }
+        const data = { ...r, imp: tag, impAt: now };
+        delete data.id;
+        await client.query("INSERT INTO npi_records(collection,id,data) VALUES($1,$2,$3::jsonb) ON CONFLICT (collection,id) DO UPDATE SET data=EXCLUDED.data,updated_at=now()", [col, id, JSON.stringify(data)]);
+        out[col] = (out[col] || 0) + 1;
+      }
+      await client.query("COMMIT");
+      return out;
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => {});
+      throw error;
+    } finally {
+      client.release();
+    }
+  });
+  await appendAudit(user, "import", "projects", tag, { name: `استيراد مشاريع جارية (${tag}): ${counts.projects || 0} مشروع، ${counts.costs || 0} سند مصروف، ${counts.dlogs || 0} يومية، ${counts.moves || 0} حركة مخزون` });
+  return send(res, 200, { ok: true, tag, counts });
+}
+async function importUndo(req, res, user) {
+  checkOrigin(req);
+  await importPerms(user);
+  const body = await readBody(req, 16 * 1024);
+  const tag = importTag(body.tag);
+  if (!tag) fail(400, "رمز الاستيراد غير صالح");
+  const counts = await serialized(async () => {
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const pr = await client.query("SELECT id FROM npi_records WHERE collection='projects' AND data->>'imp'=$1", [tag]);
+      const ids = pr.rows.map(r => r.id);
+      // work entered on an imported project after the import is not ours to delete: the import is withdrawn only while nothing else hangs on it
+      if (ids.length) {
+        const later = await client.query("SELECT collection,count(*)::int AS n FROM npi_records WHERE collection = ANY($1) AND data->>'project' = ANY($2) AND COALESCE(data->>'imp','')<>$3 GROUP BY collection",
+          [["mreqs", "issues", "returns", "claims", "costs", "dlogs", "overruns", "approvals", "cpay"], ids, tag]);
+        const moved = await client.query("SELECT count(*)::int AS n FROM npi_records WHERE collection='moves' AND COALESCE(data->>'imp','')<>$2 AND (substr(data->>'to',3) = ANY($1) OR substr(data->>'from',3) = ANY($1))", [ids, tag]);
+        const n = later.rows.reduce((t, r) => t + r.n, 0) + moved.rows[0].n;
+        if (n) fail(409, `سُجلت على المشاريع المستوردة ${n} حركة بعد الاستيراد؛ لا يمكن التراجع عنه. احذف المشاريع المطلوبة من صفحاتها`);
+      }
+      const out = {};
+      for (const col of IMPORT_UNDO_COLS) {
+        const r = await client.query("DELETE FROM npi_records WHERE collection=$1 AND data->>'imp'=$2", [col, tag]);
+        out[col] = r.rowCount;
+      }
+      if (ids.length) await client.query("DELETE FROM npi_records WHERE collection='_stamp' AND data->>'project' = ANY($1)", [ids]);
+      await client.query("COMMIT");
+      return out;
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => {});
+      throw error;
+    } finally {
+      client.release();
+    }
+  });
+  await appendAudit(user, "delete", "projects", tag, { name: `التراجع عن استيراد المشاريع (${tag}): ${counts.projects || 0} مشروع` });
+  return send(res, 200, { ok: true, tag, counts });
+}
 async function handleApi(req, res, url) {
   if (req.method === "POST" && url.pathname === "/api/webhooks/resend") return resendWebhook(req, res);
   if (req.method === "GET" && url.pathname === "/api/session") {
@@ -2112,6 +2243,8 @@ async function handleApi(req, res, url) {
   if (req.method === "POST" && url.pathname === "/api/files") return uploadFile(req, res, user);
   if (req.method === "POST" && url.pathname === "/api/stamps") return saveStamp(req, res, user);
   if (req.method === "POST" && url.pathname === "/api/projects/purge") return purgeProject(req, res, user);
+  if (req.method === "POST" && url.pathname === "/api/import/bundle") return importBundle(req, res, user);
+  if (req.method === "POST" && url.pathname === "/api/import/undo") return importUndo(req, res, user);
   if (req.method === "GET" && url.pathname === "/api/mail/status") return mailStatus(req, res, user);
   if (req.method === "GET" && url.pathname === "/api/mail/messages") return mailMessages(res, user);
   if (req.method === "POST" && url.pathname === "/api/mail/send") return mailSend(req, res, user);
