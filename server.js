@@ -2123,7 +2123,7 @@ async function importBundle(req, res, user) {
       const known = col => new Set([...tagOf.keys()].filter(k => k.startsWith(col + "/")).map(k => k.slice(col.length + 1)));
       const projects = known("projects"), items = known("items"), clients = known("clients");
       for (const [col, id] of rows) { if (col === "projects") projects.add(id); if (col === "items") items.add(id); if (col === "clients") clients.add(id); }
-      const out = {};
+      const out = {}, ready = {};
       for (const [col, id, r] of rows) {
         const cur = tagOf.get(col + "/" + id);
         if (cur !== undefined && cur !== tag) {
@@ -2139,8 +2139,16 @@ async function importBundle(req, res, user) {
         }
         const data = { ...r, imp: tag, impAt: now };
         delete data.id;
-        await client.query("INSERT INTO npi_records(collection,id,data) VALUES($1,$2,$3::jsonb) ON CONFLICT (collection,id) DO UPDATE SET data=EXCLUDED.data,updated_at=now()", [col, id, JSON.stringify(data)]);
+        (ready[col] = ready[col] || []).push({ id, data });
         out[col] = (out[col] || 0) + 1;
+      }
+      // thousands of rows: written in a few statements, not one round trip to the database per record
+      for (const [col, list] of Object.entries(ready)) {
+        for (let i = 0; i < list.length; i += 400) {
+          await client.query(`INSERT INTO npi_records(collection,id,data)
+            SELECT $1, x.id, x.data FROM jsonb_to_recordset($2::jsonb) AS x(id text, data jsonb)
+            ON CONFLICT (collection,id) DO UPDATE SET data=EXCLUDED.data,updated_at=now()`, [col, JSON.stringify(list.slice(i, i + 400))]);
+        }
       }
       await client.query("COMMIT");
       return out;
