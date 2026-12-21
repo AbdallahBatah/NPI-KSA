@@ -104,5 +104,26 @@ const PNG=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42
  await pg.locator('#sheet [data-k="ok"]').check();await btn('حذف ما استُورد');await pg.waitForTimeout(3500);await pg.locator('.dash-h h1, .content').first().waitFor({timeout:20000});
  s=await ST();ok(Object.keys(s.projects).length===nProj0&&!Object.keys(s.costs).some(k=>k.startsWith('it-'))&&!Object.keys(s.dlogs).some(k=>k.startsWith('it-'))&&bal(s,'MAIN','ipnl')===main0,'D the projects, vouchers, quantities and stock of the import are gone; the rest is untouched');
 
+ // ---- E. trial movements entered before an import are cleared: only what belongs to no living project
+ {const {Client}=require('pg');const c=new Client({connectionString:DB});await c.connect();
+  const ins=(col,id,data)=>c.query("INSERT INTO npi_records(collection,id,data) VALUES($1,$2,$3::jsonb)",[col,id,JSON.stringify(data)]);
+  await ins('moves','tr-m1',{itemId:'ipnl',qty:500,from:'SUP',to:'MAIN',kind:'grn',ref:'GRN-TRIAL',cost:300,at:'2026-01-10T08:00:00.000Z'});
+  await ins('moves','tr-m2',{itemId:'ipnl',qty:40,from:'MAIN',to:'P:gone-trial',kind:'issue',ref:'IS-TRIAL',cost:300,at:'2026-01-11T08:00:00.000Z'});
+  await ins('moves','tr-m3',{itemId:'ipnl',qty:40,from:'P:gone-trial',to:'MAIN',kind:'return',ref:'حذف مشروع',cost:300,at:'2026-01-12T08:00:00.000Z'});
+  await ins('grns','tr-g1',{code:'GRN-TRIAL',place:'MAIN',status:'invoiced',lines:[{itemId:'ipnl',qty:500}],invoice:{total:150000},at:'2026-01-10T08:00:00.000Z'});
+  await ins('spay','tr-s1',{amount:1000,supplierId:'s1',at:'2026-01-15T08:00:00.000Z'});await ins('cpay','tr-c1',{code:'OA-TRIAL',amount:500,at:'2026-01-16T08:00:00.000Z'});await c.end()}
+ await openImport('gm');await pick(BUNDLE);await btn('استيراد 3 مشروع');await pg.waitForTimeout(3500);await pg.locator('.dash-h h1, .content').first().waitFor({timeout:20000});
+ s=await ST();const sitesBefore=Object.values(s.moves).filter(m=>!m.imp&&[m.from,m.to].some(x=>String(x).startsWith('P:')&&s.projects[String(x).slice(2)])).length,balT=bal(s,'MAIN','ipnl');
+ ok(!!s.moves['tr-m1']&&!!s.grns['tr-g1'],'E trial movements are in the way before the clean-up');
+ await as('store','home');r=await post('/api/import/clear-older',{tag:T,dry:true});ok(r[0]===403,'E the storekeeper cannot clear them ('+r[0]+')');
+ await as('gm','home');r=await post('/api/import/clear-older',{tag:'no-such-tag',dry:true});ok(r[0]===404,'E an unknown import is refused ('+r[0]+')');
+ r=await post('/api/import/clear-older',{tag:T,dry:true});const dryCounts=r[2].counts||{};s=await ST();
+ ok(r[0]===200&&r[2].dry===true&&dryCounts.moves>=3&&dryCounts.grns>=1&&dryCounts.spay>=1&&dryCounts.cpay>=1&&!!s.moves['tr-m1'],'E a dry run counts them and deletes nothing ('+JSON.stringify(dryCounts)+', kept '+JSON.stringify(r[2].kept)+')');
+ r=await post('/api/import/clear-older',{tag:T});s=await ST();
+ ok(r[0]===200&&JSON.stringify(r[2].counts)===JSON.stringify(dryCounts)&&!s.moves['tr-m1']&&!s.moves['tr-m2']&&!s.moves['tr-m3']&&!s.grns['tr-g1']&&!(s.spay||{})['tr-s1']&&!(s.cpay||{})['tr-c1'],'E the run removes exactly what the dry run counted');
+ ok(!!s.moves['it-mb1']&&!!s.moves['it-mi1']&&!!s.costs['it-x0001']&&Object.values(s.moves).filter(m=>!m.imp&&[m.from,m.to].some(x=>String(x).startsWith('P:')&&s.projects[String(x).slice(2)])).length===sitesBefore&&!!s.projects[D],'E imported records and everything on living projects stay');
+ ok(!Object.values(s.moves).some(m=>!m.imp&&m.at<r[2].cutoff&&![m.from,m.to].some(x=>String(x).startsWith('P:')&&s.projects[String(x).slice(2)])),'E no unlinked trial movement is left before the import');
+ r=await post('/api/import/clear-older',{tag:T});ok(r[0]===200&&r[2].total===0,'E a second run finds nothing more ('+r[2].total+')');
+
  ok(!errs.length,'no page errors '+errs.slice(0,4).join(' || '));
  await b.close();try{srv.kill()}catch(e){}console.log('TOTAL',n,'FAILS',fails);if(fails)process.exitCode=1})().catch(e=>{console.error(e);process.exit(1)});
