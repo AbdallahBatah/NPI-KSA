@@ -2200,6 +2200,56 @@ async function importUndo(req, res, user) {
   await appendAudit(user, "delete", "projects", tag, { name: `التراجع عن استيراد المشاريع (${tag}): ${counts.projects || 0} مشروع` });
   return send(res, 200, { ok: true, tag, counts });
 }
+/* Trial movements left from before an import: warehouse-level stock, purchases, supplier and client payments that
+   were entered while the system was being tried, and the leftovers of trial projects that were deleted since. They
+   double the balances once the company's real figures are imported. This removes the operational records that carry
+   no import tag, were created before the import, and belong to no project that still exists. A dry run returns the
+   counts first; nothing linked to a living project, and nothing entered after the import, is touched. */
+const TRIAL_COLS = ["moves", "grns", "prs", "spay", "cpay", "returns", "issues", "mreqs", "sales", "claims", "costs", "dlogs", "overruns", "approvals"];
+async function importClearOlder(req, res, user) {
+  checkOrigin(req);
+  await importPerms(user);
+  const body = await readBody(req, 16 * 1024);
+  const tag = importTag(body.tag);
+  if (!tag) fail(400, "رمز الاستيراد غير صالح");
+  const result = await serialized(async () => {
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const cut = await client.query("SELECT min(data->>'impAt') AS at FROM npi_records WHERE data->>'imp'=$1", [tag]);
+      const cutoff = cut.rows[0] && cut.rows[0].at;
+      if (!cutoff) fail(404, "لا يوجد استيراد بهذا الرمز");
+      const living = new Set((await client.query("SELECT id FROM npi_records WHERE collection='projects'")).rows.map(r => r.id));
+      const rows = (await client.query("SELECT collection,id,data FROM npi_records WHERE collection = ANY($1) AND COALESCE(data->>'imp','')=''", [TRIAL_COLS])).rows;
+      const site = v => (typeof v === "string" && v.startsWith("P:") ? v.slice(2) : null);
+      const counts = {}, kept = { linked: 0, later: 0, undated: 0 }, doomed = [];
+      for (const r of rows) {
+        const d = r.data || {};
+        const stamp = String(d.at || d.createdAt || d.receivedAt || d.date || "");
+        if (!stamp) { kept.undated++; continue; }
+        if (stamp >= cutoff) { kept.later++; continue; }
+        const links = [d.project, site(d.from), site(d.to), site(d.place)].filter(Boolean);
+        if (links.some(id => living.has(id))) { kept.linked++; continue; }
+        doomed.push([r.collection, r.id]);
+        counts[r.collection] = (counts[r.collection] || 0) + 1;
+      }
+      if (!body.dry) {
+        for (const col of Object.keys(counts)) {
+          await client.query("DELETE FROM npi_records WHERE collection=$1 AND id = ANY($2)", [col, doomed.filter(x => x[0] === col).map(x => x[1])]);
+        }
+      }
+      await client.query("COMMIT");
+      return { counts, kept, cutoff, total: doomed.length };
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => {});
+      throw error;
+    } finally {
+      client.release();
+    }
+  });
+  if (!body.dry && result.total) await appendAudit(user, "delete", "moves", tag, { name: `حذف الحركات التجريبية السابقة للاستيراد (${tag}): ${Object.entries(result.counts).map(([k, v]) => `${k} ${v}`).join("، ")}` });
+  return send(res, 200, { ok: true, dry: !!body.dry, ...result });
+}
 async function handleApi(req, res, url) {
   if (req.method === "POST" && url.pathname === "/api/webhooks/resend") return resendWebhook(req, res);
   if (req.method === "GET" && url.pathname === "/api/session") {
@@ -2253,6 +2303,7 @@ async function handleApi(req, res, url) {
   if (req.method === "POST" && url.pathname === "/api/projects/purge") return purgeProject(req, res, user);
   if (req.method === "POST" && url.pathname === "/api/import/bundle") return importBundle(req, res, user);
   if (req.method === "POST" && url.pathname === "/api/import/undo") return importUndo(req, res, user);
+  if (req.method === "POST" && url.pathname === "/api/import/clear-older") return importClearOlder(req, res, user);
   if (req.method === "GET" && url.pathname === "/api/mail/status") return mailStatus(req, res, user);
   if (req.method === "GET" && url.pathname === "/api/mail/messages") return mailMessages(res, user);
   if (req.method === "POST" && url.pathname === "/api/mail/send") return mailSend(req, res, user);

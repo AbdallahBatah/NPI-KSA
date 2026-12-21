@@ -293,3 +293,9 @@ again updates its own records, a record that was not imported is never overwritt
 (`POST /api/import/undo`) until something is entered on its projects. Materials that reached a site with an import
 count as requested and received in the project's materials tab. The bundles hold company data and are not part of
 this repository. Tests: `tests/t29-server.browser.js`.
+
+Trial movements entered before an import (warehouse-level stock, purchases, supplier and client payments, and the
+leftovers of trial projects deleted since) double the balances once the real figures arrive. `POST
+/api/import/clear-older` with the import's tag removes the operational records that carry no import tag, were created
+before that import and belong to no project that still exists; `dry: true` returns the counts without deleting. Nothing
+on a living project and nothing entered after the import is touched.
