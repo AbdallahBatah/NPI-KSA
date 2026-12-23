@@ -508,3 +508,17 @@ leftovers of trial projects deleted since) double the balances once the real fig
 /api/import/clear-older` with the import's tag removes the operational records that carry no import tag, were created
 before that import and belong to no project that still exists; `dry: true` returns the counts without deleting. Nothing
 on a living project and nothing entered after the import is touched.
+
+## First-in-first-out costing and the costing method of a budget line (24 December 2026)
+
+**Materials.** What leaves the main warehouse is priced first in, first out: an issue, a sale or a write-off takes the
+cost of the oldest stock still on hand, across purchases when it spans them (`fifoLayers`, `fifoCost`). A movement
+that left before its stock arrived takes the next arrival. The stock on hand is valued at its own remaining layers.
+A project's material cost is what was issued to it at those costs — never the budget price. The purchase average only
+stands in for an old movement that was recorded without a cost.
+
+**Labour, equipment and indirect lines.** Finance chooses per budget line how its actual cost is worked out (cost tab
+→ «طريقة الحساب»): vouchers only; a formula at the budget price (executed share × budget amount) until a voucher is
+recorded on the line and takes its place; or a formula at an actual rate that finance sets (executed quantity of the
+linked work × rate), where vouchers on the line stay on record and are not added twice. The cost tab shows, per line,
+the vouchers, the actual cost and the method. Tests: `tests/t30.js`.
