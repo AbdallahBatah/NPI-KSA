@@ -522,3 +522,35 @@ stands in for an old movement that was recorded without a cost.
 recorded on the line and takes its place; or a formula at an actual rate that finance sets (executed quantity of the
 linked work × rate), where vouchers on the line stay on record and are not added twice. The cost tab shows, per line,
 the vouchers, the actual cost and the method. Tests: `tests/t30.js`.
+
+## One contract for its projects, stock value, changing the engineer, tying budget lines to items (27 December 2026)
+
+Four requests of the client after reviewing the 2026 projects:
+
+- **One contract, one line, one number.** In the projects list the projects of a multi-project contract sit under a
+  single line for the contract (name, contract number, number of projects, total value, weighted progress, spend
+  against budget); a click opens it on its projects, and a search opens it by itself. The number shown is the approved
+  contract's number, or the group number (`G-YYYY-nnn`) for contracts that came with an import. From the project's
+  overview «مشاريع العقد» lists the contract's projects with their total; the projects manager, the general manager and
+  finance correct the contract name and — while no client approval was recorded on it — its number, once for all its
+  projects (`A.contractInfo`, `cno(p)`). The projects search and the Excel export include the contract and its number.
+- **Stock balances with their value.** For whoever may see money, each item shows its main-warehouse quantity, unit
+  cost and value (its remaining purchase layers, first in first out), and what sits on project sites — summed in one
+  column instead of a column per project — valued at the cost it was issued to each site at, counting only what
+  executed work has not consumed yet. Three totals head the page; the site figure opens on its breakdown per project
+  (`stockSheet`, `A.balSites`). The Excel export follows the same columns.
+- **Changing the project engineer.** The projects manager and the general manager replace the engineer of a project in
+  setup, planning or execution while he has not started on it: no daily report and no material request of his
+  (records that came with an import are not his work). In a multi-project contract the change can be applied to the
+  other projects of the same engineer that he has not started. Each change is kept in `setup.engLog` and in the
+  project log. `server.js` refuses the change once he has worked (`recordRuleError`), and an engineer cannot hand his
+  own project to someone else.
+- **Tying a budget material line to a stock item after approval.** A material line that carries a name only (the
+  budgets of imported running projects) cannot be issued from the warehouse. The projects manager and the general
+  manager tie it from the project's materials tab («ربط بصنف»): all of the line, or part of its quantity — the rest
+  stays a line of its own for another item — without touching quantities or estimated cost; the item can be changed
+  while nothing was requested or received on the line. Settings → Data → «ربط بنود الموازنة بأصناف المستودع» ties one
+  line name to one item on every running project that carries it (general manager). Open material requests on the
+  line take the item, so the storekeeper can issue them.
+
+Tests: `tests/t31.js` (local, both sizes) and `tests/t31-server.browser.js`.
