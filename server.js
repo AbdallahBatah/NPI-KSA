@@ -842,6 +842,15 @@ async function healNegativeStock() {
 const validDay = v => /^\d{4}-\d{2}-\d{2}$/.test(String(v)) && !Number.isNaN(Date.parse(v));
 const dayLimit = () => new Date(Date.now() + 24 * 3600 * 1000).toISOString().slice(0, 10);
 function recordRuleError(col, record, existing, all) {
+  if (col === "projects" && existing?.setup?.engineerId && record.setup?.engineerId !== existing.setup.engineerId) {
+    // The engineer of a project is replaced only while he has not started working on it: no daily report and no
+    // material request of his (what came with an import of running projects is not his own work).
+    const eng = existing.setup.engineerId;
+    const worked = Object.values(all.dlogs || {}).some(d => d.project === record.id && d.by === eng && !d.imp)
+      || Object.values(all.mreqs || {}).some(m => m.project === record.id && m.by === eng);
+    if (worked) return "بدأ المهندس العمل على المشروع (تقرير تنفيذ أو طلب مواد)؛ لا يُغيَّر مهندس المشروع";
+    if (record.setup?.engineerId && !all.team?.[record.setup.engineerId]) return "المهندس المختار غير موجود في الفريق";
+  }
   if (col === "issues" && record.date !== undefined && record.date !== existing?.date) {
     if (!validDay(record.date) || record.date > dayLimit()) return "تاريخ الصرف غير صحيح";
     const req = record.mreq ? all.mreqs?.[record.mreq] : null;

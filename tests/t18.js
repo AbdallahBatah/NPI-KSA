@@ -136,7 +136,7 @@ base.mreqs.mr004e.lines=base.mreqs.mr004e.lines.filter(l=>l.itemId!=='iroom'); /
   // tree: client → contract → projects
   await as('finance','clients');await click(`[data-act="editClient"][data-id="${cid}"]`);const tr=await pg.evaluate(()=>({g:document.querySelectorAll('#clientTree [data-gtree]').length,rows:document.querySelectorAll('#clientTree .task').length,txt:document.querySelector('#clientTree').innerText}));
   ok(tr.g===2&&tr.rows>=4&&tr.txt.includes('عقد محطات المزارع')&&tr.txt.includes('مستحق'),`${tag} D the client sheet shows contracts with their projects and what each owes (${tr.g} contracts, ${tr.rows} projects)`);await ovf('client tree');await closeSheet();
-  await as('pgm','projects');await click('[data-act="pfilter"][data-k="all"]');if(vw>700)ok(await pg.locator('[data-gtag]').count()>=3,`${tag} D the projects list marks projects that share a contract`);
+  await as('pgm','projects');await click('[data-act="pfilter"][data-k="all"]');if(vw>700){const gr=await pg.locator('tr[data-grow]').evaluateAll(a=>a.map(x=>Number(x.dataset.grow)));ok(gr.length>=1&&gr.every(x=>x>=2)&&await pg.locator('[data-gtag]').count()>=2,`${tag} D the projects list shows the projects that share a contract under one line (${gr.join(',')})`)}
 
   ok(!errs.length,`${tag} no page errors ${errs.slice(0,4).join(' || ')}`);
   await ctx.close();
