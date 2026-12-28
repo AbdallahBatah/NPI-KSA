@@ -554,3 +554,20 @@ Four requests of the client after reviewing the 2026 projects:
   line take the item, so the storekeeper can issue them.
 
 Tests: `tests/t31.js` (local, both sizes) and `tests/t31-server.browser.js`.
+
+## The issue waits for the engineer's receipt (28 December 2026)
+
+The client asked that an issue from the warehouse take effect on the stock only once the project's engineer has
+received the materials — the opposite of the direct entry introduced on 13 December. So again:
+
+- the storekeeper executes an approved material request and an issue note goes out as «sent»; its quantity is **held**
+  in the main warehouse («محجوز») and cannot be issued twice, but nothing leaves the warehouse and nothing enters the
+  site's stock, the project's received materials or its cost;
+- the project's engineer confirms the receipt (a task on his home page, or the «مواد … بانتظار تأكيد الاستلام» card in
+  the project's materials tab); the stock then moves from the main warehouse to the site, priced first in first out
+  at that moment, and the request is closed. The projects manager can confirm on the engineer's behalf;
+- the storekeeper can no longer close a note himself: `server.js` lets him create a note as «sent» only, and refuses
+  him the stock movement of an issue or a transfer (only the project's engineer, or the projects manager, records it).
+
+Notes issued between 13 and 28 December entered the sites directly and stay as they are. What PR #21 fixed besides
+(old moves of deleted projects under a reused number, numbers that never repeat) is kept.

@@ -1046,7 +1046,7 @@ function canWriteCollection(col, record, user, perms, base, existing, all) {
       return existing.by === user.id && ["partial", "issued", "done"].includes(record.status)
         && (record.lines || []).every(line => Number(line.received || 0) <= Number(line.qty || 0));
     }
-    if (base === "store") return !!existing && ["approved", "partial"].includes(existing.status) && ["partial", "issued", "done"].includes(record.status);
+    if (base === "store") return !!existing && ["approved", "partial"].includes(existing.status) && ["partial", "issued"].includes(record.status);
     if (base !== "pgm" && base !== "gm") return false;
     // Approving or refusing a waiting request belongs to the approvers of the "mreq" step: the general manager,
     // unless the approvals matrix was saved after 12 December 2026 with other roles for that step.
@@ -1060,13 +1060,9 @@ function canWriteCollection(col, record, user, perms, base, existing, all) {
     return true;
   }
   if (col === "issues") {
-    // The storekeeper issues from the main warehouse and the materials enter the site's stock at once: he closes his
-    // own issue note as received. A transfer between two sites still waits for the receiving site.
-    if (base === "store") {
-      if (!existing) return record.status === "sent";
-      return existing.status === "sent" && (existing.from || "MAIN") === "MAIN"
-        && record.status === "received" && record.receivedBy === user.id;
-    }
+    // The storekeeper issues the note; it takes effect on the stock only when the site confirms the receipt, so he
+    // never closes a note himself (28 December 2026).
+    if (base === "store") return !existing && record.status === "sent";
     // Receipt on the site is confirmed by the project's engineer, or by the projects manager on his behalf.
     if (base === "eng" || base === "pgm") return !!existing && existing.status === "sent" && record.status === "received" && record.receivedBy === user.id;
     return false;
@@ -1108,8 +1104,11 @@ function canWriteCollection(col, record, user, perms, base, existing, all) {
         && ret.code === record.ref && ret.status === "pending"
         && (ret.lines || []).some(line => line.itemId === record.itemId && Number(line.qty) === Number(record.qty)));
     }
+    // An issue or a transfer moves the stock on the receipt of the site: besides the project's engineer (above), only
+    // the projects manager records it on his behalf. The storekeeper who issued the note does not.
+    if (["issue", "transfer"].includes(record.kind)) return base === "pgm";
     return ["store", "pgm", "fin", "gm", "admin"].includes(base)
-      && ["issue", "transfer", "return", "grn", "site", "adj", "open"].includes(record.kind);
+      && ["return", "grn", "site", "adj", "open"].includes(record.kind);
   }
   if (col === "ftasks") return perms.has("tasks.assign") || record.by === user.id || record.assignee === user.id;
   if (col === "approvals") return canManageApprovals(perms) && /^[a-f0-9]{32}$/.test(String(record.id)) && !!record.project && (!existing || existing.project === record.project);
