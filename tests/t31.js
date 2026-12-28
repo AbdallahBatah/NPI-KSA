@@ -127,7 +127,8 @@ let fails=0,n=0;const ok=(c,m)=>{n++;console.log(c?'PASS':'FAIL',m);if(!c)fails+
   ok(s.mreqs.mq4.lines[0].itemId==='imc4'&&s.mreqs.mq4.lines[0].name===seed.items.imc4.name,`${tag} E an open request on the line now carries the item`);
   await as('gm','settings');await click('[data-act="settab"][data-k="data"]');ok(await pg.locator('#linkCard [data-unl]').getAttribute('data-unl')==='0'&&await pg.locator('[data-act="bulkLink"]').count()===0,`${tag} E nothing left to tie`);
   await as('store','stock');await click('[data-act="stab"][data-k="queue"]');await click('[data-act="fulfillMreq"][data-id="mq4"]');await btn('تنفيذ');s=await ST();
-  ok(Object.values(s.moves).some(m=>m.to==='P:pg4'&&m.itemId==='imc4'&&m.qty===20),`${tag} E and the storekeeper issues it to the project`);
+  ok(Object.values(s.issues).some(i=>i.mreq==='mq4'&&i.status==='sent'&&i.lines[0].itemId==='imc4')&&!Object.values(s.moves).some(m=>m.to==='P:pg4'&&m.itemId==='imc4'),`${tag} E the storekeeper issues it; nothing moves before the engineer's receipt`);
+  await as('eng1','home');await click('[data-act="confirmIssue"]');s=await ST();ok(Object.values(s.moves).some(m=>m.to==='P:pg4'&&m.itemId==='imc4'&&m.qty===20)&&s.mreqs.mq4.status==='done',`${tag} E the engineer confirms and it enters the site's stock`);
   ok(!errs.length,`${tag} no page errors ${errs.slice(0,3).join(' | ')}`);
   await ctx.close();
  }

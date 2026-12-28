@@ -84,8 +84,9 @@ const PNG=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42
  await pg.selectOption(`#sheet [data-k="m.${i}"]`,'imc4');await pg.waitForTimeout(200);await btn('تطبيق الربط');await pg.waitForTimeout(1500);s=await ST();
  ok(['pg1','pg2','pg4'].every(id=>s.projects[id].budget.res.find(x=>x.id==='r0037').itemId==='imc4')&&s.mreqs.mq4.lines[0].itemId==='imc4','C the name tied on its three projects and on the open request');
  await as('store','stock');await click('[data-act="stab"][data-k="queue"]');await click('[data-act="fulfillMreq"][data-id="mq4"]');await btn('تنفيذ');await pg.waitForTimeout(900);s=await ST();
- ok(bal(s,'P:pg4','imc4')===20&&s.mreqs.mq4.status==='done','C the storekeeper issues it and it enters the site stock');
+ ok(bal(s,'P:pg4','imc4')===0&&Object.values(s.issues).some(i=>i.mreq==='mq4'&&i.status==='sent'),'C the storekeeper issues it; it waits for the engineer\'s receipt');
  ok(await pg.locator('#stockVal').count()===0,'D the storekeeper sees quantities without values');
+ await as('eng1','home');await click('[data-act="confirmIssue"]');await pg.waitForTimeout(1500);s=await ST();ok(bal(s,'P:pg4','imc4')===20&&s.mreqs.mq4.status==='done','C the engineer confirms and it enters the site stock');
 
  // ---------- D. the value of the stock ----------
  await as('gm','stock');ok(await pg.locator('#stockVal [data-sval]').count()===3&&await pg.locator('#balTable thead th').count()===10,'D balances show quantity and value, project sites in one column');
