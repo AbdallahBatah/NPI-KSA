@@ -391,3 +391,13 @@ Three requests of the client on the cost of what is issued:
   like any line, and its real cost shows in the actual cost.
 
 Tests: `tests/t32.js` (local, both sizes) and `tests/t32-server.browser.js`.
+
+## Clearing the running work to start over (2 January 2027)
+
+`POST /api/import/wipe-open` (administrator permissions of the import; body `{dry:true}` for the counts, or
+`{confirm:"WIPE-OPEN"}` to run) deletes, in one transaction, every project that is not archived with all that hangs on
+it — material requests, issue notes, returns, daily reports, overruns, invoices, expense vouchers, follow-up tasks,
+client approvals — and purchases (purchase orders, receipt notes, supplier payments), material sales, client payments
+on account and every stock movement except the opening balances of the main warehouse. Archived projects and what is
+linked to them, clients, items, suppliers, users and settings stay. The run is written to the audit trail. There is
+no button for it: it is a one-off maintenance call. Test: `tests/t33-server.browser.js`.

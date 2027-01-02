@@ -2193,6 +2193,61 @@ async function importBundle(req, res, user) {
   await appendAudit(user, "import", "projects", tag, { name: `استيراد مشاريع جارية (${tag}): ${counts.projects || 0} مشروع، ${counts.costs || 0} سند مصروف، ${counts.dlogs || 0} يومية، ${counts.moves || 0} حركة مخزون` });
   return send(res, 200, { ok: true, tag, counts });
 }
+/* Clearing the running work to start over: every project that is not archived goes, with all that hangs on it
+   (material requests, issue notes, returns, daily reports, overruns, invoices, expense vouchers, follow-up tasks,
+   client approvals), and so do purchases (purchase orders, receipt notes, supplier payments), material sales, client
+   payments on account and every stock movement — except the opening balances of the main warehouse. Archived projects
+   and what is linked to them, clients, items, suppliers, users and settings stay. A dry run returns the counts; the
+   real run needs the confirmation word and is written to the audit trail. */
+const WIPE_COLS = ["mreqs", "issues", "returns", "dlogs", "overruns", "claims", "costs", "ftasks", "approvals", "sales", "prs", "grns", "spay", "cpay"];
+const WIPE_WORD = "WIPE-OPEN";
+async function importWipeOpen(req, res, user) {
+  checkOrigin(req);
+  await importPerms(user);
+  const body = await readBody(req, 16 * 1024);
+  if (!body.dry && body.confirm !== WIPE_WORD) fail(400, "كلمة التأكيد غير صحيحة");
+  const result = await serialized(async () => {
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const projects = (await client.query("SELECT id,data FROM npi_records WHERE collection='projects'")).rows;
+      const kept = new Set(projects.filter(r => r.data && r.data.arch).map(r => r.id));
+      const gone = projects.filter(r => !kept.has(r.id)).map(r => r.id);
+      const rows = (await client.query("SELECT collection,id,data FROM npi_records WHERE collection = ANY($1)", [[...WIPE_COLS, "moves"]])).rows;
+      const claimProject = new Map(rows.filter(r => r.collection === "claims").map(r => [r.id, r.data && r.data.project]));
+      const site = v => (typeof v === "string" && v.startsWith("P:") ? v.slice(2) : null);
+      const counts = { projects: gone.length }, stay = { projects: kept.size }, doomed = [];
+      const keep = col => { stay[col] = (stay[col] || 0) + 1; };
+      for (const r of rows) {
+        const d = r.data || {};
+        let safe;
+        if (r.collection === "moves") safe = [site(d.from), site(d.to)].some(id => id && kept.has(id)) || (d.kind === "open" && d.to === "MAIN");
+        else if (r.collection === "cpay") safe = (Array.isArray(d.applied) ? d.applied : []).some(a => kept.has(claimProject.get(a && a.claim)));
+        else if (r.collection === "ftasks") safe = !d.project || kept.has(d.project);
+        else safe = !!d.project && kept.has(d.project);
+        if (safe) { keep(r.collection); continue; }
+        doomed.push([r.collection, r.id]);
+        counts[r.collection] = (counts[r.collection] || 0) + 1;
+      }
+      if (!body.dry) {
+        await client.query("DELETE FROM npi_records WHERE collection='projects' AND id = ANY($1)", [gone]);
+        for (const col of Object.keys(counts)) {
+          if (col === "projects") continue;
+          await client.query("DELETE FROM npi_records WHERE collection=$1 AND id = ANY($2)", [col, doomed.filter(x => x[0] === col).map(x => x[1])]);
+        }
+      }
+      await client.query("COMMIT");
+      return { counts, kept: stay, total: doomed.length + gone.length, dry: !!body.dry };
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => {});
+      throw error;
+    } finally {
+      client.release();
+    }
+  });
+  if (!body.dry) await appendAudit(user, "delete", "projects", "wipe-open", { name: `حذف المشاريع غير المؤرشفة وكل حركاتها والمشتريات (${result.counts.projects} مشروع، ${result.total} سجل)` });
+  return send(res, 200, { ok: true, ...result });
+}
 async function importUndo(req, res, user) {
   checkOrigin(req);
   await importPerms(user);
@@ -2335,6 +2390,7 @@ async function handleApi(req, res, url) {
   if (req.method === "POST" && url.pathname === "/api/import/bundle") return importBundle(req, res, user);
   if (req.method === "POST" && url.pathname === "/api/import/undo") return importUndo(req, res, user);
   if (req.method === "POST" && url.pathname === "/api/import/clear-older") return importClearOlder(req, res, user);
+  if (req.method === "POST" && url.pathname === "/api/import/wipe-open") return importWipeOpen(req, res, user);
   if (req.method === "GET" && url.pathname === "/api/mail/status") return mailStatus(req, res, user);
   if (req.method === "GET" && url.pathname === "/api/mail/messages") return mailMessages(res, user);
   if (req.method === "POST" && url.pathname === "/api/mail/send") return mailSend(req, res, user);
