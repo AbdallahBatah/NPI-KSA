@@ -362,3 +362,32 @@ received the materials — the opposite of the direct entry introduced on 13 Dec
 
 Notes issued between 13 and 28 December entered the sites directly and stay as they are. What PR #21 fixed besides
 (old moves of deleted projects under a reused number, numbers that never repeat) is kept.
+
+## Movement dates, an intermediate warehouse, substitute items (2 January 2027)
+
+Three requests of the client on the cost of what is issued:
+
+- **A stock movement takes the date of its document.** An issue note keyed in or received late used to move the
+  stock on the day of the receipt, so a purchase made in between changed what the issue was priced at. Now the
+  movement of an issue (and of a transfer between sites) is dated by the date written on the note, a purchase receipt
+  by its receipt date, and each is priced on the stock as it stood on that date: `docAt(date)` gives the moment,
+  `fifoRun(item, warehouse, probe)` replays the movements in date order and `fifoCost(item, qty, warehouse, at)` prices
+  a movement at its own date. `rec` keeps the moment of recording — stamped by the server, which also uses it to
+  refuse recording the movements of a note twice. The movement log shows both dates when they differ.
+- **Other warehouses.** The administration (Settings permission «بيانات المنشأة») opens warehouses besides the main
+  one from the stock page («المستودعات», kept in `meta.warehouses`) — an intermediate warehouse for the opening
+  balances, for instance. Each warehouse has its own balance, value and purchase layers, so what sits in one does not
+  enter the pricing of issues from another. The storekeeper, finance and the general manager move stock between
+  warehouses («تحويل بين المستودعات», movement kind `wh`, numbered `WT-…`) at the cost it leaves the source at, within
+  what is not held for issue notes; the storekeeper chooses the warehouse a material request is issued from
+  (`issue.from = 'W:<id>'`). Balances, totals and the Excel export show every warehouse. Purchases, returns, sales and
+  stock counts stay on the main warehouse.
+- **A substitute item, approved by the general manager.** When the item a budget line was estimated with is not on
+  the market, the engineer, the storekeeper, the projects manager or the general manager asks for another item in its
+  place («طلب صرف صنف بديل» in the project's materials tab: the line, the substitute, the quantity — up to what is left
+  on the line — and the reason). The general manager alone decides (an overrun record of kind `alt`); on approval the
+  quantity leaves the line and becomes a line of its own tied to the substitute at the same estimated unit cost, so
+  the budget total and the contract do not change and no invoice goes to the client; it is then requested and issued
+  like any line, and its real cost shows in the actual cost.
+
+Tests: `tests/t32.js` (local, both sizes) and `tests/t32-server.browser.js`.

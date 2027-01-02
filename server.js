@@ -424,7 +424,7 @@ function recordProjectIds(col, record, all) {
   return [...ids];
 }
 function visibleMeta(id, record, perms) {
-  if (["company", "contractTpl", "roles", "matrix"].includes(id)) return cleanSecrets(record);
+  if (["company", "contractTpl", "roles", "matrix", "warehouses"].includes(id)) return cleanSecrets(record);
   if (id === "org" && (perms.has("admin.org") || perms.has("projects.all"))) return cleanSecrets(record);
   if (id === "demo" && perms.has("admin.demo")) return cleanSecrets(record);
   if (id === "deletedProjects" && (perms.has("projects.all") || perms.has("view.stock"))) return cleanSecrets(record); // names for the stock history
@@ -465,7 +465,7 @@ async function getVisibleData(user) {
 function canWriteMeta(id, perms) {
   if (id === "roles") return perms.has("admin.roles");
   if (id === "matrix") return perms.has("admin.matrix");
-  if (id === "org" || id === "company") return perms.has("admin.org");
+  if (id === "org" || id === "company" || id === "warehouses") return perms.has("admin.org");
   if (id === "contractTpl") return perms.has("templates.manage") || perms.has("admin.org");
   if (id === "demo") return perms.has("admin.demo");
   return false;
@@ -673,7 +673,11 @@ function pendingOut(all, where, itemId, exceptIssueId) {
   return qty;
 }
 const itemLabel = (all, itemId) => all.items?.[itemId]?.name || "الصنف";
-const isStockPlace = v => v === "MAIN" || (typeof v === "string" && v.startsWith("P:"));
+// Warehouses: the main one and those listed in meta.warehouses (an intermediate warehouse, for instance); each keeps
+// its own balance. A stock place is a warehouse or a project site.
+const isWarehouse = v => v === "MAIN" || (typeof v === "string" && v.startsWith("W:"));
+const warehouseExists = (all, v) => v === "MAIN" || (all.meta?.warehouses?.list || []).some(w => w && `W:${w.id}` === v);
+const isStockPlace = v => isWarehouse(v) || (typeof v === "string" && v.startsWith("P:"));
 // Materials a project site has used up, derived from executed work: every budget material is consumed in
 // proportion to the progress of the bill-of-quantities lines carrying the same work code.
 function boqGroup(project, code) {
@@ -746,7 +750,7 @@ function issueError(record, existing, all) {
   if (record.mreq) {
     const req = all.mreqs?.[record.mreq];
     if (!req || !["approved", "partial"].includes(req.status) || req.project !== record.project) return "طلب المواد غير معتمد أو لم يعد مفتوحاً للصرف";
-    if (from !== "MAIN") return "صرف طلب المواد يكون من المستودع الرئيسي";
+    if (!isWarehouse(from) || !warehouseExists(all, from)) return "صرف طلب المواد يكون من أحد المستودعات";
     for (const l of lines) {
       const rl = (req.lines || []).find(x => (l.resId && x.resId === l.resId) || (!l.resId && x.itemId === l.itemId));
       if (!rl) return `الصنف ${itemLabel(all, l.itemId)} غير موجود في طلب المواد`;
@@ -783,8 +787,10 @@ function moveError(record, existing, all) {
     if (!issue || issue.status !== "sent") return "إذن الصرف غير موجود أو سبق تأكيد استلامه";
     const due = (issue.lines || []).filter(l => l.itemId === record.itemId).reduce((t, l) => t + num(l.qty), 0);
     if (!fits(issue)) return "حركة الصرف لا تطابق إذن الصرف";
+    // A movement is dated by its note's date, which may precede the day the note was keyed in: the movements of this
+    // note are recognised by the moment the server received them (`rec`), older records by their own time.
     const own = Object.values(all.moves || {}).filter(m => sameRef(m) && m.from === record.from && m.to === record.to
-      && String(m.at || "") >= String(issue.at || "")).reduce((t, m) => t + num(m.qty), 0);
+      && String(m.rec || m.at || "") >= String(issue.at || "")).reduce((t, m) => t + num(m.qty), 0);
     if (own + qty > due + EPS) return "سبق تسجيل استلام هذا الإذن؛ لا تُكرر الحركة";
   }
   if (record.kind === "return") {
@@ -795,6 +801,15 @@ function moveError(record, existing, all) {
       const own = Object.values(all.moves || {}).filter(m => sameRef(m) && m.from === record.from
         && String(m.at || "") >= String(ret.at || "")).reduce((t, m) => t + num(m.qty), 0);
       if (ret.status !== "pending" || own + qty > due + EPS) return "سبق استلام هذا المرتجع؛ لا تُكرر الحركة";
+    }
+  }
+  if (record.kind === "wh") {
+    // between two warehouses: what is held for issue notes not received yet (and for approved sales) stays put
+    if (!isWarehouse(record.from) || !isWarehouse(record.to) || record.from === record.to
+      || !warehouseExists(all, record.from) || !warehouseExists(all, record.to)) return "التحويل يكون بين مستودعين مختلفين";
+    if (!existing) {
+      const free = locBalance(all, record.from, record.itemId, record.id) - pendingOut(all, record.from, record.itemId);
+      if (qty > free + EPS) return `الرصيد المتاح في المستودع لا يكفي للتحويل: ${itemLabel(all, record.itemId)} (المتاح ${fmtQty(Math.max(0, free))})`;
     }
   }
   if (isStockPlace(record.from) && record.kind !== "sale") {
@@ -1078,6 +1093,13 @@ function canWriteCollection(col, record, user, perms, base, existing, all) {
     return base === "pgm" || base === "gm";
   }
   if (col === "overruns") {
+    // A substitute item for a budget line (kind "alt") is requested by the engineer, the storekeeper or the projects
+    // manager and decided by the general manager alone; other overruns go through the projects manager first.
+    if (record.kind === "alt" || existing?.kind === "alt") {
+      if (existing) return base === "gm" && existing.kind === "alt" && record.kind === "alt";
+      if (base === "gm") return true;
+      return ["eng", "store", "pgm"].includes(base) && record.status === "gm" && record.by === user.id;
+    }
     if (base === "eng") return !existing && record.status === "pgm" && record.by === user.id;
     return base === "pgm" || base === "gm";
   }
@@ -1107,6 +1129,7 @@ function canWriteCollection(col, record, user, perms, base, existing, all) {
     // An issue or a transfer moves the stock on the receipt of the site: besides the project's engineer (above), only
     // the projects manager records it on his behalf. The storekeeper who issued the note does not.
     if (["issue", "transfer"].includes(record.kind)) return base === "pgm";
+    if (record.kind === "wh") return ["store", "fin", "gm"].includes(base);
     return ["store", "pgm", "fin", "gm", "admin"].includes(base)
       && ["return", "grn", "site", "adj", "open"].includes(record.kind);
   }
@@ -2334,6 +2357,8 @@ async function handleApi(req, res, url) {
       const existing = all[col][id];
       const record = { ...raw, id };
       if (!canWriteCollection(col, record, user, permsInfo.perms, permsInfo.base, existing, all)) fail(403, "لا تملك صلاحية تعديل هذا السجل");
+      // A stock movement carries the date of its document in `at`; `rec` is the moment the server received it.
+      if (col === "moves") record.rec = existing?.rec || existing?.at || new Date().toISOString();
       const stockProblem = stockRuleError(col, record, existing, all);
       if (stockProblem) fail(409, stockProblem);
       if (col === "team") {
